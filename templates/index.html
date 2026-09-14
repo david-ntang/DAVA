@@ -1,0 +1,237 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>DAVA - David's Virtual Assistant</title>
+
+    <!-- MARKED -->
+    <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
+
+    <!-- HIGHLIGHT.JS -->
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.11.1/styles/atom-one-dark.min.css">
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.11.1/highlight.min.js"></script>
+
+    <!-- CSS -->
+    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+
+<body>
+
+<div class="app">
+
+    <!-- SIDEBAR -->
+    <aside class="sidebar" id="sidebar">
+
+        <div class="sidebar-header">
+            <h2>DAVA</h2>
+
+            <button id="newChat" class="new-chat-button">
+                + New Chat
+            </button>
+        </div>
+
+        <!-- SEARCH -->
+        <div class="search-box">
+            <input type="text" id="chatSearch" placeholder="Search chats...">
+        </div>
+
+        <!-- CHAT LIST -->
+        <div id="chatList"></div>
+
+        <!-- SIDEBAR BOTTOM -->
+        <div class="sidebar-bottom">
+
+            <button id="memoryButton">
+                🧠 Memory
+            </button>
+
+            <button id="settingsButton">
+                ⚙️ Settings
+            </button>
+
+            <!-- USER -->
+            <div class="user-section">
+
+                <div class="user-info">
+                    <div class="user-avatar">
+                        👤
+                    </div>
+
+                    <div>
+                        <div id="userName">
+                            Loading...
+                        </div>
+
+                        <small id="userEmail"></small>
+                    </div>
+                </div>
+
+                <a href="/logout" class="logout-button">
+                    🚪 Logout
+                </a>
+
+            </div>
+
+        </div>
+
+    </aside>
+
+    <!-- MAIN -->
+    <main class="main">
+
+        <!-- HEADER -->
+        <header class="header">
+
+            <div class="header-title-container">
+
+                <button
+                    id="menuToggle"
+                    class="menu-toggle-btn"
+                    aria-label="Toggle Sidebar"
+                >
+                    ☰
+                </button>
+
+                <div>
+                    <h1>DAVA</h1>
+                    <p>David's Virtual Assistant</p>
+                </div>
+
+            </div>
+
+            <div class="header-buttons">
+
+                <button id="clearChat">
+                    🧹 Clear
+                </button>
+
+            </div>
+
+        </header>
+
+        <!-- CHAT BOX -->
+        <div class="chat-box" id="chatBox">
+
+            <div class="message dava-message">
+
+                <div class="avatar">
+                    D
+                </div>
+
+                <div class="message-content">
+
+                    <strong>DAVA</strong>
+
+                    <div class="markdown-content">
+
+                        Hello! 👋<br><br>
+
+                        I'm DAVA, your local AI assistant.<br><br>
+
+                        How can I help you today?
+
+                    </div>
+
+                </div>
+
+            </div>
+
+        </div>
+
+        <!-- INPUT -->
+        <div class="input-area">
+
+            <button id="micButton" title="Speak">
+                🎤
+            </button>
+
+            <input
+                type="text"
+                id="messageInput"
+                placeholder="Message DAVA..."
+                autocomplete="off"
+            >
+
+            <button id="sendButton" title="Send">
+                ➤
+            </button>
+
+        </div>
+
+        <!-- FOOTER -->
+        <footer>
+            DAVA AI • Powered locally by Ollama
+        </footer>
+
+    </main>
+
+</div>
+
+<!-- SIDEBAR OVERLAY BACKDROP -->
+<div id="sidebarOverlay" class="sidebar-overlay"></div>
+
+<!-- SETTINGS -->
+<div id="settingsPanel" class="settings-panel">
+
+    <div class="settings-content">
+
+        <div class="settings-header">
+
+            <h2>Settings</h2>
+
+            <button id="closeSettings">
+                ✕
+            </button>
+
+        </div>
+
+        <div class="setting-item">
+
+            <span>Dark Mode</span>
+
+            <button id="themeButton">
+                🌙 Toggle
+            </button>
+
+        </div>
+
+    </div>
+
+</div>
+
+<!-- JAVASCRIPT -->
+<script src="{{ url_for('static', filename='script.js') }}"></script>
+
+<!-- USER INFORMATION -->
+<script>
+
+    fetch("/api/user")
+        .then(response => response.json())
+        .then(user => {
+
+            if (user.logged_in) {
+
+                document.getElementById("userName").textContent =
+                    user.name;
+
+                document.getElementById("userEmail").textContent =
+                    user.email;
+
+            }
+
+        })
+        .catch(error => {
+
+            console.error(
+                "Could not load user information:",
+                error
+            );
+
+        });
+
+</script>
+
+</body>
+</html>

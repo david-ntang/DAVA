@@ -1,0 +1,14 @@
+venv/
+.venv/
+__pycache__/
+*.pyc
+
+dava.db
+chat_history.json
+chat_history.txt
+chats.json
+memory.txt
+
+.env
+
+uploads/
