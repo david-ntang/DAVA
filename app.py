@@ -751,7 +751,7 @@ def clear_chat():
 
             "success": False,
 
-            "message": "No chat selected."
+            "message": "No chat selected. kindly select"
 
         }), 400
 
