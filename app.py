@@ -18,6 +18,7 @@ CHAT_HISTORY_FILE = "chat_history.json"
 MEMORY_FILE = "memory.txt"
 
 
+
 # =========================
 # DATABASE
 # =========================
@@ -44,6 +45,9 @@ def create_database():
     connection.commit()
     connection.close()
 
+
+# Create database when the app starts
+create_database()
 
 # =========================
 # USER AUTHENTICATION
