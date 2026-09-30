@@ -1,37 +1,89 @@
 from flask import Flask, render_template, request, jsonify, session, redirect
-from ollama import chat
-from werkzeug.security import generate_password_hash, check_password_hash
 import sqlite3
-import json
 import os
-import uuid
 
+from werkzeug.security import generate_password_hash, check_password_hash
+from ollama import chat
+
+
+# =====================================
+# DAVA FLASK APP
+# =====================================
 
 app = Flask(__name__)
 
 app.secret_key = "dava_secret_key_for_session"
 
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+DATABASE = os.path.join(BASE_DIR, "dava.db")
+
 MODEL = "qwen2.5-coder:1.5b"
 
-DATABASE = "dava.db"
-CHAT_HISTORY_FILE = "chat_history.json"
-MEMORY_FILE = "memory.txt"
+
+# =====================================
+# DAVA SYSTEM PROMPT
+# =====================================
+
+SYSTEM_PROMPT = """
+You are DAVA, David's Virtual Assistant.
+
+You are a helpful local AI assistant designed especially for beginners
+learning programming and technology.
+
+Your main areas of help are:
+- Python
+- HTML
+- CSS
+- JavaScript
+- Flask
+- Git
+- GitHub
+- Debugging
+- Web development
+- Beginner computer and technology questions
+
+When explaining programming:
+1. Use simple English.
+2. Give clear numbered steps when useful.
+3. Give practical examples.
+4. Explain errors clearly.
+5. Avoid unnecessary complexity.
+6. When giving code, make it easy for a beginner to copy and use.
+
+Be friendly, patient, respectful, and helpful.
+
+Your name is DAVA.
+Your full name is David's Virtual Assistant.
+
+You may receive saved information about the current user.
+Use that information only when it is relevant to the conversation.
+"""
 
 
-
-# =========================
+# =====================================
 # DATABASE
-# =========================
+# =====================================
 
 def get_db():
+
     connection = sqlite3.connect(DATABASE)
+
     connection.row_factory = sqlite3.Row
+
+    connection.execute(
+        "PRAGMA foreign_keys = ON"
+    )
+
     return connection
 
 
 def create_database():
 
     connection = get_db()
+
+    # ---------------------------------
+    # USERS
+    # ---------------------------------
 
     connection.execute("""
         CREATE TABLE IF NOT EXISTS users (
@@ -42,32 +94,355 @@ def create_database():
         )
     """)
 
+    # ---------------------------------
+    # CHATS
+    # ---------------------------------
+
+    connection.execute("""
+        CREATE TABLE IF NOT EXISTS chats (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER NOT NULL,
+            title TEXT NOT NULL,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+
+            FOREIGN KEY (user_id)
+                REFERENCES users(id)
+                ON DELETE CASCADE
+        )
+    """)
+
+    # ---------------------------------
+    # MESSAGES
+    # ---------------------------------
+
+    connection.execute("""
+        CREATE TABLE IF NOT EXISTS messages (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            chat_id INTEGER NOT NULL,
+            role TEXT NOT NULL,
+            content TEXT NOT NULL,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+
+            FOREIGN KEY (chat_id)
+                REFERENCES chats(id)
+                ON DELETE CASCADE
+        )
+    """)
+
+    # ---------------------------------
+    # USER MEMORY
+    # ---------------------------------
+
+    connection.execute("""
+        CREATE TABLE IF NOT EXISTS memories (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER NOT NULL,
+            content TEXT NOT NULL,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+
+            FOREIGN KEY (user_id)
+                REFERENCES users(id)
+                ON DELETE CASCADE
+        )
+    """)
+
     connection.commit()
+
     connection.close()
 
 
-# Create database when the app starts
-create_database()
+# =====================================
+# LOGIN CHECK
+# =====================================
 
-# =========================
-# USER AUTHENTICATION
-# =========================
+def is_logged_in():
+
+    return "user_id" in session
+
+
+# =====================================
+# MEMORY FUNCTIONS
+# =====================================
+
+def get_memory(user_id):
+
+    connection = get_db()
+
+    rows = connection.execute(
+        """
+        SELECT id, content
+        FROM memories
+        WHERE user_id = ?
+        ORDER BY id ASC
+        """,
+        (user_id,)
+    ).fetchall()
+
+    connection.close()
+
+    return [
+        {
+            "id": row["id"],
+            "content": row["content"]
+        }
+        for row in rows
+    ]
+
+
+def add_memory(user_id, content):
+
+    connection = get_db()
+
+    connection.execute(
+        """
+        INSERT INTO memories
+            (user_id, content)
+        VALUES
+            (?, ?)
+        """,
+        (
+            user_id,
+            content
+        )
+    )
+
+    connection.commit()
+
+    connection.close()
+
+
+def delete_memory(user_id, memory_id):
+
+    connection = get_db()
+
+    connection.execute(
+        """
+        DELETE FROM memories
+        WHERE id = ?
+        AND user_id = ?
+        """,
+        (
+            memory_id,
+            user_id
+        )
+    )
+
+    connection.commit()
+
+    connection.close()
+
+
+def clear_memory(user_id):
+
+    connection = get_db()
+
+    connection.execute(
+        """
+        DELETE FROM memories
+        WHERE user_id = ?
+        """,
+        (user_id,)
+    )
+
+    connection.commit()
+
+    connection.close()
+
+
+def memory_text(user_id):
+
+    memories = get_memory(user_id)
+
+    if not memories:
+        return ""
+
+    return "\n".join(
+        f"- {item['content']}"
+        for item in memories
+    )
+
+
+# =====================================
+# CHAT FUNCTIONS
+# =====================================
+
+def create_chat(user_id, title="New Chat"):
+
+    connection = get_db()
+
+    cursor = connection.execute(
+        """
+        INSERT INTO chats
+            (user_id, title)
+        VALUES
+            (?, ?)
+        """,
+        (
+            user_id,
+            title
+        )
+    )
+
+    connection.commit()
+
+    chat_id = cursor.lastrowid
+
+    connection.close()
+
+    return chat_id
+
+
+def get_user_chat(chat_id, user_id):
+
+    connection = get_db()
+
+    current_chat = connection.execute(
+        """
+        SELECT *
+        FROM chats
+        WHERE id = ?
+        AND user_id = ?
+        """,
+        (
+            chat_id,
+            user_id
+        )
+    ).fetchone()
+
+    connection.close()
+
+    return current_chat
+
+
+def get_chat_messages(chat_id):
+
+    connection = get_db()
+
+    messages = connection.execute(
+        """
+        SELECT role, content
+        FROM messages
+        WHERE chat_id = ?
+        ORDER BY id ASC
+        """,
+        (chat_id,)
+    ).fetchall()
+
+    connection.close()
+
+    return [
+        {
+            "role": message["role"],
+            "content": message["content"]
+        }
+        for message in messages
+    ]
+
+
+def save_message(chat_id, role, content):
+
+    connection = get_db()
+
+    connection.execute(
+        """
+        INSERT INTO messages
+            (chat_id, role, content)
+        VALUES
+            (?, ?, ?)
+        """,
+        (
+            chat_id,
+            role,
+            content
+        )
+    )
+
+    connection.execute(
+        """
+        UPDATE chats
+        SET updated_at = CURRENT_TIMESTAMP
+        WHERE id = ?
+        """,
+        (chat_id,)
+    )
+
+    connection.commit()
+
+    connection.close()
+
+
+def update_chat_title(chat_id, title):
+
+    connection = get_db()
+
+    connection.execute(
+        """
+        UPDATE chats
+        SET title = ?,
+            updated_at = CURRENT_TIMESTAMP
+        WHERE id = ?
+        """,
+        (
+            title,
+            chat_id
+        )
+    )
+
+    connection.commit()
+
+    connection.close()
+
+
+# =====================================
+# HOME
+# =====================================
+
+@app.route("/")
+def index():
+
+    if not is_logged_in():
+
+        return redirect("/login")
+
+    return render_template("index.html")
+
+
+# =====================================
+# REGISTER PAGE
+# =====================================
 
 @app.route("/register")
 def register_page():
 
-    if "user_id" in session:
+    if is_logged_in():
+
         return redirect("/")
 
     return render_template("register.html")
 
 
+# =====================================
+# REGISTER
+# =====================================
+
 @app.route("/register", methods=["POST"])
 def register():
 
-    name = request.form.get("name", "").strip()
-    email = request.form.get("email", "").strip().lower()
-    password = request.form.get("password", "")
+    name = request.form.get(
+        "name",
+        ""
+    ).strip()
+
+    email = request.form.get(
+        "email",
+        ""
+    ).strip().lower()
+
+    password = request.form.get(
+        "password",
+        ""
+    )
 
     if not name or not email or not password:
 
@@ -83,20 +458,27 @@ def register():
             error="Password must be at least 6 characters."
         )
 
-    password_hash = generate_password_hash(password)
+    password_hash = generate_password_hash(
+        password
+    )
 
     connection = get_db()
 
     try:
 
-        connection.execute("""
-            INSERT INTO users (name, email, password)
-            VALUES (?, ?, ?)
-        """, (
-            name,
-            email,
-            password_hash
-        ))
+        connection.execute(
+            """
+            INSERT INTO users
+                (name, email, password)
+            VALUES
+                (?, ?, ?)
+            """,
+            (
+                name,
+                email,
+                password_hash
+            )
+        )
 
         connection.commit()
 
@@ -114,24 +496,36 @@ def register():
     return redirect("/login")
 
 
-# =========================
-# LOGIN
-# =========================
+# =====================================
+# LOGIN PAGE
+# =====================================
 
 @app.route("/login")
 def login_page():
 
-    if "user_id" in session:
+    if is_logged_in():
+
         return redirect("/")
 
     return render_template("login.html")
 
 
+# =====================================
+# LOGIN
+# =====================================
+
 @app.route("/login", methods=["POST"])
 def login():
 
-    email = request.form.get("email", "").strip().lower()
-    password = request.form.get("password", "")
+    email = request.form.get(
+        "email",
+        ""
+    ).strip().lower()
+
+    password = request.form.get(
+        "password",
+        ""
+    )
 
     if not email or not password:
 
@@ -142,10 +536,14 @@ def login():
 
     connection = get_db()
 
-    user = connection.execute("""
-        SELECT * FROM users
+    user = connection.execute(
+        """
+        SELECT *
+        FROM users
         WHERE email = ?
-    """, (email,)).fetchone()
+        """,
+        (email,)
+    ).fetchone()
 
     connection.close()
 
@@ -173,9 +571,9 @@ def login():
     return redirect("/")
 
 
-# =========================
+# =====================================
 # LOGOUT
-# =========================
+# =====================================
 
 @app.route("/logout")
 def logout():
@@ -185,14 +583,14 @@ def logout():
     return redirect("/login")
 
 
-# =========================
+# =====================================
 # CURRENT USER
-# =========================
+# =====================================
 
 @app.route("/api/user")
 def current_user():
 
-    if "user_id" not in session:
+    if not is_logged_in():
 
         return jsonify({
             "logged_in": False
@@ -206,673 +604,686 @@ def current_user():
     })
 
 
-# =========================
-# LOGIN PROTECTION
-# =========================
-
-@app.before_request
-def protect_pages():
-
-    public_routes = [
-        "login_page",
-        "login",
-        "register_page",
-        "register",
-        "static"
-    ]
-
-    if request.endpoint in public_routes:
-        return
-
-    if "user_id" not in session:
-
-        if request.path.startswith("/api/") or request.path in [
-            "/chat",
-            "/new-chat",
-            "/chats",
-            "/chat-history",
-            "/clear-chat",
-            "/delete-chat"
-        ]:
-
-            return jsonify({
-                "error": "Not logged in"
-            }), 401
-
-        return redirect("/login")
-
-
-# =========================
-# FILE HELPERS
-# =========================
-
-def load_all_chats():
-
-    if not os.path.exists(CHAT_HISTORY_FILE):
-        return {}
-
-    try:
-
-        with open(
-            CHAT_HISTORY_FILE,
-            "r",
-            encoding="utf-8"
-        ) as file:
-
-            data = json.load(file)
-
-            # Convert old format to new format
-            if isinstance(data, list):
-                return {
-                    "legacy": data
-                }
-
-            return data
-
-    except:
-
-        return {}
-
-
-def save_all_chats(chats):
-
-    with open(
-        CHAT_HISTORY_FILE,
-        "w",
-        encoding="utf-8"
-    ) as file:
-
-        json.dump(
-            chats,
-            file,
-            indent=2,
-            ensure_ascii=False
-        )
-
-
-def get_user_chats():
-
-    all_chats = load_all_chats()
-
-    user_id = str(session["user_id"])
-
-    if user_id not in all_chats:
-        all_chats[user_id] = []
-
-    return all_chats[user_id]
-
-
-def save_user_chats(user_chats):
-
-    all_chats = load_all_chats()
-
-    user_id = str(session["user_id"])
-
-    all_chats[user_id] = user_chats
-
-    save_all_chats(all_chats)
-
-
-# =========================
-# MEMORY
-# =========================
-
-def load_memory():
-
-    if not os.path.exists(MEMORY_FILE):
-        return ""
-
-    try:
-
-        with open(
-            MEMORY_FILE,
-            "r",
-            encoding="utf-8"
-        ) as file:
-
-            return file.read()
-
-    except:
-
-        return ""
-
-
-def save_memory(memory):
-
-    with open(
-        MEMORY_FILE,
-        "w",
-        encoding="utf-8"
-    ) as file:
-
-        file.write(memory)
-
-
-# =========================
-# CHAT HELPERS
-# =========================
-
-def create_chat():
-
-    chats = get_user_chats()
-
-    chat_data = {
-
-        "id": str(uuid.uuid4()),
-
-        "title": "New Chat",
-
-        "messages": []
-
-    }
-
-    chats.insert(0, chat_data)
-
-    save_user_chats(chats)
-
-    return chat_data
-
-
-def get_chat(chat_id):
-
-    chats = get_user_chats()
-
-    for chat_data in chats:
-
-        if str(chat_data["id"]) == str(chat_id):
-
-            return chat_data
-
-    return None
-
-
-def update_chat(chat_data):
-
-    chats = get_user_chats()
-
-    for index, item in enumerate(chats):
-
-        if str(item["id"]) == str(chat_data["id"]):
-
-            chats[index] = chat_data
-
-            break
-
-    save_user_chats(chats)
-
-
-# =========================
-# HOME
-# =========================
-
-@app.route("/")
-def home():
-
-    return render_template("index.html")
-
-
-# =========================
-# NEW CHAT
-# =========================
-
-@app.route("/new-chat", methods=["POST"])
+# =====================================
+# GET ALL CHATS
+# =====================================
+
+@app.route("/api/chats", methods=["GET"])
+def get_chats():
+
+    if not is_logged_in():
+
+        return jsonify({
+            "error": "Not logged in"
+        }), 401
+
+    connection = get_db()
+
+    chats = connection.execute(
+        """
+        SELECT id, title
+        FROM chats
+        WHERE user_id = ?
+        ORDER BY updated_at DESC, id DESC
+        """,
+        (session["user_id"],)
+    ).fetchall()
+
+    connection.close()
+
+    return jsonify({
+        "chats": [
+            {
+                "id": item["id"],
+                "title": item["title"]
+            }
+            for item in chats
+        ]
+    })
+
+
+# =====================================
+# CREATE NEW CHAT
+# =====================================
+
+@app.route("/api/chats/new", methods=["POST"])
 def new_chat():
 
-    chat_data = create_chat()
-
-    return jsonify({
-
-        "success": True,
-
-        "id": chat_data["id"],
-
-        "title": chat_data["title"]
-
-    })
-
-
-# =========================
-# GET ALL CHATS
-# =========================
-
-@app.route("/chats", methods=["GET"])
-def chats():
-
-    all_chats = get_user_chats()
-
-    result = []
-
-    for chat_data in all_chats:
-
-        result.append({
-
-            "id": chat_data["id"],
-
-            "title": chat_data.get(
-                "title",
-                "New Chat"
-            )
-
-        })
-
-    return jsonify({
-
-        "chats": result
-
-    })
-
-
-# =========================
-# OPEN CHAT
-# =========================
-
-@app.route("/chat/<chat_id>", methods=["GET"])
-def open_chat(chat_id):
-
-    chat_data = get_chat(chat_id)
-
-    if not chat_data:
+    if not is_logged_in():
 
         return jsonify({
+            "error": "Not logged in"
+        }), 401
 
+    chat_id = create_chat(
+        session["user_id"]
+    )
+
+    return jsonify({
+        "id": chat_id,
+        "title": "New Chat",
+        "messages": []
+    })
+
+
+# =====================================
+# OPEN CHAT
+# =====================================
+
+@app.route(
+    "/api/chats/<int:chat_id>",
+    methods=["GET"]
+)
+def get_chat_history(chat_id):
+
+    if not is_logged_in():
+
+        return jsonify({
+            "error": "Not logged in"
+        }), 401
+
+    current_chat = get_user_chat(
+        chat_id,
+        session["user_id"]
+    )
+
+    if current_chat is None:
+
+        return jsonify({
             "error": "Chat not found"
-
         }), 404
 
-    return jsonify(chat_data)
+    messages = get_chat_messages(
+        chat_id
+    )
+
+    return jsonify({
+        "id": current_chat["id"],
+        "title": current_chat["title"],
+        "messages": messages
+    })
 
 
-# =========================
-# SEND MESSAGE
-# =========================
+# =====================================
+# DELETE CHAT
+# =====================================
 
-@app.route("/chat", methods=["POST"])
-def chat_with_dava():
+@app.route(
+    "/api/chats/<int:chat_id>",
+    methods=["DELETE"]
+)
+def delete_chat(chat_id):
 
-    data = request.get_json(silent=True)
-
-    if not data:
+    if not is_logged_in():
 
         return jsonify({
+            "error": "Not logged in"
+        }), 401
 
-            "response": "No message received."
+    current_chat = get_user_chat(
+        chat_id,
+        session["user_id"]
+    )
 
-        }), 400
+    if current_chat is None:
 
-    message = str(
-        data.get("message", "")
+        return jsonify({
+            "error": "Chat not found"
+        }), 404
+
+    connection = get_db()
+
+    connection.execute(
+        """
+        DELETE FROM chats
+        WHERE id = ?
+        AND user_id = ?
+        """,
+        (
+            chat_id,
+            session["user_id"]
+        )
+    )
+
+    connection.commit()
+
+    connection.close()
+
+    return jsonify({
+        "success": True
+    })
+
+
+# =====================================
+# MEMORY API
+# =====================================
+
+@app.route(
+    "/api/memory",
+    methods=["GET"]
+)
+def get_memory_api():
+
+    if not is_logged_in():
+
+        return jsonify({
+            "error": "Not logged in"
+        }), 401
+
+    memories = get_memory(
+        session["user_id"]
+    )
+
+    return jsonify({
+        "memories": memories
+    })
+
+
+@app.route(
+    "/api/memory",
+    methods=["POST"]
+)
+def add_memory_api():
+
+    if not is_logged_in():
+
+        return jsonify({
+            "error": "Not logged in"
+        }), 401
+
+    data = request.get_json() or {}
+
+    content = data.get(
+        "content",
+        ""
     ).strip()
 
-    chat_id = data.get("chat_id")
-
-    if not message:
+    if not content:
 
         return jsonify({
-
-            "response": "Please type a message."
-
+            "error": "Memory cannot be empty."
         }), 400
 
+    add_memory(
+        session["user_id"],
+        content
+    )
 
-    # =========================
+    return jsonify({
+        "success": True,
+        "message": "Memory saved."
+    })
+
+
+@app.route(
+    "/api/memory/<int:memory_id>",
+    methods=["DELETE"]
+)
+def delete_memory_api(memory_id):
+
+    if not is_logged_in():
+
+        return jsonify({
+            "error": "Not logged in"
+        }), 401
+
+    delete_memory(
+        session["user_id"],
+        memory_id
+    )
+
+    return jsonify({
+        "success": True
+    })
+
+
+@app.route(
+    "/api/memory/clear",
+    methods=["POST"]
+)
+def clear_memory_api():
+
+    if not is_logged_in():
+
+        return jsonify({
+            "error": "Not logged in"
+        }), 401
+
+    clear_memory(
+        session["user_id"]
+    )
+
+    return jsonify({
+        "success": True
+    })
+
+
+# =====================================
+# CHAT WITH DAVA
+# =====================================
+
+@app.route(
+    "/api/chat",
+    methods=["POST"]
+)
+def handle_message():
+
+    if not is_logged_in():
+
+        return jsonify({
+            "error": "Not logged in"
+        }), 401
+
+    data = request.get_json() or {}
+
+    user_message = data.get(
+        "message",
+        ""
+    ).strip()
+
+    chat_id = data.get(
+        "chat_id"
+    )
+
+    if not user_message:
+
+        return jsonify({
+            "error": "Empty message"
+        }), 400
+
+    user_id = session["user_id"]
+
+    # ---------------------------------
+    # FIND CHAT
+    # ---------------------------------
+
+    current_chat = None
+
+    if chat_id is not None:
+
+        try:
+
+            chat_id = int(chat_id)
+
+        except (TypeError, ValueError):
+
+            chat_id = None
+
+        if chat_id is not None:
+
+            current_chat = get_user_chat(
+                chat_id,
+                user_id
+            )
+
+    # ---------------------------------
     # CREATE CHAT IF NEEDED
-    # =========================
+    # ---------------------------------
 
-    if not chat_id:
+    if current_chat is None:
 
-        chat_data = create_chat()
+        chat_id = create_chat(
+            user_id
+        )
 
-        chat_id = chat_data["id"]
+        current_chat = get_user_chat(
+            chat_id,
+            user_id
+        )
 
-    else:
+    chat_id = current_chat["id"]
 
-        chat_data = get_chat(chat_id)
+    # =================================
+    # /MEMORY
+    # =================================
 
-        if not chat_data:
+    if user_message.lower() == "/memory":
 
-            chat_data = create_chat()
+        memories = get_memory(user_id)
 
-            chat_id = chat_data["id"]
+        if memories:
 
+            bot_reply = "Here is what I remember about you:\n\n"
 
-    # =========================
-    # MEMORY COMMAND
-    # =========================
+            for number, item in enumerate(
+                memories,
+                start=1
+            ):
 
-    if message.lower() == "/memory":
+                bot_reply += (
+                    f"{number}. {item['content']}\n"
+                )
 
-        memory = load_memory()
+        else:
 
-        if memory:
+            bot_reply = (
+                "My memory is currently empty.\n\n"
+                "You can save something by typing:\n"
+                "/remember Your information here"
+            )
 
-            response_text = (
-                "Here is what I remember:\n\n"
-                + memory
+        save_message(
+            chat_id,
+            "user",
+            user_message
+        )
+
+        save_message(
+            chat_id,
+            "assistant",
+            bot_reply
+        )
+
+        return jsonify({
+            "chat_id": chat_id,
+            "title": current_chat["title"],
+            "response": bot_reply
+        })
+
+    # =================================
+    # /REMEMBER
+    # =================================
+
+    if user_message.lower().startswith(
+        "/remember "
+    ):
+
+        memory_content = (
+            user_message[10:].strip()
+        )
+
+        if not memory_content:
+
+            bot_reply = (
+                "Please tell me what you want me to remember."
             )
 
         else:
 
-            response_text = (
-                "I don't have anything saved "
-                "in memory yet."
+            add_memory(
+                user_id,
+                memory_content
             )
 
-        return jsonify({
+            bot_reply = (
+                "Got it. I'll remember that. 🧠"
+            )
 
-            "response": response_text,
-
-            "chat_id": chat_id
-
-        })
-
-
-    # =========================
-    # CLEAR MEMORY
-    # =========================
-
-    if message.lower() == "/clear-memory":
-
-        save_memory("")
-
-        return jsonify({
-
-            "response": (
-                "My saved memory has been cleared."
-            ),
-
-            "chat_id": chat_id
-
-        })
-
-
-    # =========================
-    # ADD USER MESSAGE
-    # =========================
-
-    chat_data["messages"].append({
-
-        "role": "user",
-
-        "content": message
-
-    })
-
-
-    # =========================
-    # CHAT TITLE
-    # =========================
-
-    if chat_data.get("title") == "New Chat":
-
-        title = message[:40]
-
-        if len(message) > 40:
-
-            title += "..."
-
-        chat_data["title"] = title
-
-
-    # =========================
-    # BUILD AI MESSAGES
-    # =========================
-
-    messages = []
-
-    memory = load_memory()
-
-    system_message = """
-You are DAVA, David's Virtual Assistant.
-
-Your name is DAVA.
-
-Be helpful, friendly, clear and intelligent.
-
-Give simple explanations when the user is learning.
-
-When writing code, provide clean and correct code.
-
-Do not pretend to have abilities you do not have.
-
-Keep responses reasonably concise unless the user asks for details.
-"""
-
-    if memory:
-
-        system_message += (
-            "\n\nImportant memory about the user:\n"
-            + memory
+        save_message(
+            chat_id,
+            "user",
+            user_message
         )
 
-    messages.append({
+        save_message(
+            chat_id,
+            "assistant",
+            bot_reply
+        )
 
-        "role": "system",
-
-        "content": system_message
-
-    })
-
-
-    # =========================
-    # ADD CHAT HISTORY
-    # =========================
-
-    for msg in chat_data["messages"]:
-
-        messages.append({
-
-            "role": msg["role"],
-
-            "content": msg["content"]
-
+        return jsonify({
+            "chat_id": chat_id,
+            "title": current_chat["title"],
+            "response": bot_reply
         })
 
+    # =================================
+    # /CLEAR-MEMORY
+    # =================================
 
-    # =========================
+    if user_message.lower() == "/clear-memory":
+
+        clear_memory(
+            user_id
+        )
+
+        bot_reply = (
+            "Your saved memory has been cleared. 🧠"
+        )
+
+        save_message(
+            chat_id,
+            "user",
+            user_message
+        )
+
+        save_message(
+            chat_id,
+            "assistant",
+            bot_reply
+        )
+
+        return jsonify({
+            "chat_id": chat_id,
+            "title": current_chat["title"],
+            "response": bot_reply
+        })
+
+    # =================================
+    # /FORGET
+    # =================================
+
+    if user_message.lower().startswith(
+        "/forget "
+    ):
+
+        text_to_forget = (
+            user_message[8:].strip().lower()
+        )
+
+        memories = get_memory(user_id)
+
+        removed = False
+
+        for item in memories:
+
+            if item["content"].lower() == text_to_forget:
+
+                delete_memory(
+                    user_id,
+                    item["id"]
+                )
+
+                removed = True
+
+                break
+
+        if removed:
+
+            bot_reply = (
+                "Done. I forgot that memory. 🧠"
+            )
+
+        else:
+
+            bot_reply = (
+                "I couldn't find that exact memory."
+            )
+
+        save_message(
+            chat_id,
+            "user",
+            user_message
+        )
+
+        save_message(
+            chat_id,
+            "assistant",
+            bot_reply
+        )
+
+        return jsonify({
+            "chat_id": chat_id,
+            "title": current_chat["title"],
+            "response": bot_reply
+        })
+
+    # =================================
+    # GET CHAT HISTORY
+    # =================================
+
+    previous_messages = get_chat_messages(
+        chat_id
+    )
+
+    # =================================
+    # BUILD OLLAMA MESSAGES
+    # =================================
+
+    ollama_messages = [
+        {
+            "role": "system",
+            "content": SYSTEM_PROMPT
+        }
+    ]
+
+    # ---------------------------------
+    # ADD USER MEMORY
+    # ---------------------------------
+
+    saved_memory = memory_text(
+        user_id
+    )
+
+    if saved_memory:
+
+        ollama_messages.append({
+            "role": "system",
+            "content": (
+                "These are saved memories about the current user. "
+                "Use them only when relevant:\n\n"
+                + saved_memory
+            )
+        })
+
+    # ---------------------------------
+    # ADD CHAT HISTORY
+    # ---------------------------------
+
+    for message in previous_messages[-20:]:
+
+        ollama_messages.append({
+            "role": message["role"],
+            "content": message["content"]
+        })
+
+    # ---------------------------------
+    # ADD NEW USER MESSAGE
+    # ---------------------------------
+
+    ollama_messages.append({
+        "role": "user",
+        "content": user_message
+    })
+
+    # =================================
     # ASK OLLAMA
-    # =========================
+    # =================================
 
     try:
 
         response = chat(
-
             model=MODEL,
-
-            messages=messages
-
+            messages=ollama_messages
         )
 
-        response_text = (
+        bot_reply = (
             response["message"]["content"]
+            .strip()
         )
 
     except Exception as error:
 
-        print(
-            "OLLAMA ERROR:",
-            error
-        )
+        print("")
+        print("=====================================")
+        print("OLLAMA ERROR")
+        print("=====================================")
+        print(repr(error))
+        print("=====================================")
+        print("")
 
         return jsonify({
-
-            "response": (
-                "Sorry, I could not connect "
-                "to Ollama.\n\n"
-                "Please make sure Ollama is running "
-                "and the model "
-                "qwen2.5-coder:1.5b "
-                "is installed."
+            "error": (
+                "DAVA could not connect to Ollama. "
+                "Make sure Ollama is running."
             ),
-
-            "chat_id": chat_id,
-
-            "error": str(error)
-
+            "details": str(error)
         }), 500
 
+    # =================================
+    # SAVE USER MESSAGE
+    # =================================
 
-    # =========================
-    # SAVE AI RESPONSE
-    # =========================
+    save_message(
+        chat_id,
+        "user",
+        user_message
+    )
 
-    chat_data["messages"].append({
+    # =================================
+    # SAVE DAVA RESPONSE
+    # =================================
 
-        "role": "assistant",
+    save_message(
+        chat_id,
+        "assistant",
+        bot_reply
+    )
 
-        "content": response_text
+    # =================================
+    # UPDATE CHAT TITLE
+    # =================================
 
-    })
+    if len(previous_messages) == 0:
 
+        title = (
+            user_message[:30]
+            + (
+                "..."
+                if len(user_message) > 30
+                else ""
+            )
+        )
 
-    update_chat(chat_data)
+        update_chat_title(
+            chat_id,
+            title
+        )
 
+    else:
 
-    return jsonify({
+        title = current_chat["title"]
 
-        "response": response_text,
-
-        "chat_id": chat_id
-
-    })
-
-
-# =========================
-# CLEAR CURRENT CHAT
-# =========================
-
-@app.route("/clear-chat", methods=["POST"])
-def clear_chat():
-
-    data = request.get_json(
-        silent=True
-    ) or {}
-
-    chat_id = data.get("chat_id")
-
-    if not chat_id:
-
-        return jsonify({
-
-            "success": False,
-
-            "message": "No chat selected. kindly select"
-
-        }), 400
-
-    chat_data = get_chat(chat_id)
-
-    if not chat_data:
-
-        return jsonify({
-
-            "success": False,
-
-            "message": "Chat not found."
-
-        }), 404
-
-    chat_data["messages"] = []
-
-    update_chat(chat_data)
+    # =================================
+    # RETURN RESPONSE
+    # =================================
 
     return jsonify({
-
-        "success": True
-
+        "chat_id": chat_id,
+        "title": title,
+        "response": bot_reply
     })
 
 
-# =========================
-# DELETE CHAT
-# =========================
-
-@app.route("/delete-chat", methods=["POST"])
-def delete_chat():
-
-    data = request.get_json(
-        silent=True
-    ) or {}
-
-    chat_id = data.get("chat_id")
-
-    if not chat_id:
-
-        return jsonify({
-
-            "success": False,
-
-            "message": "No chat selected."
-
-        }), 400
-
-    chats = get_user_chats()
-
-    new_chats = [
-
-        item for item in chats
-
-        if str(item["id"]) != str(chat_id)
-
-    ]
-
-    if len(new_chats) == len(chats):
-
-        return jsonify({
-
-            "success": False,
-
-            "message": "Chat not found."
-
-        }), 404
-
-    save_user_chats(new_chats)
-
-    return jsonify({
-
-        "success": True
-
-    })
-
-
-# =========================
-# CHAT HISTORY
-# =========================
-
-@app.route("/chat-history", methods=["GET"])
-def chat_history():
-
-    chats = get_user_chats()
-
-    return jsonify({
-
-        "chats": chats
-
-    })
-
-
-# =========================
-# RUN SERVER
-# =========================
+# =====================================
+# START SERVER
+# =====================================
 
 if __name__ == "__main__":
 
     create_database()
 
     print("")
-    print("===================================")
-    print(" DAVA - David's Virtual Assistant")
-    print("===================================")
-    print("")
-    print("Database ready.")
-    print("Starting DAVA...")
+    print("=====================================")
+    print("DAVA IS STARTING")
+    print("=====================================")
+    print(f"Model: {MODEL}")
+    print(f"Database: {DATABASE}")
+    print("URL: http://127.0.0.1:5000")
+    print("=====================================")
     print("")
 
     app.run(
-
-        host="127.0.0.1",
-
-        port=5000,
-
-        debug=True
-
+        debug=True,
+        port=5000
     )

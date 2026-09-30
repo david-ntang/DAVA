@@ -456,3 +456,85 @@ body.dark-mode .input-area button {
         max-width: 350px;
     }
 }
+
+/* =====================================
+   MEMORY
+===================================== */
+
+.memory-section {
+    margin-top: 25px;
+}
+
+.memory-title {
+    font-size: 18px;
+    margin-bottom: 8px;
+}
+
+.memory-description {
+    font-size: 14px;
+    opacity: 0.7;
+    margin-bottom: 15px;
+}
+
+.memory-input-row {
+    display: flex;
+    gap: 8px;
+    margin-bottom: 15px;
+}
+
+.memory-input-row input {
+    flex: 1;
+    min-width: 0;
+    padding: 10px 12px;
+    border: 1px solid #ccc;
+    border-radius: 8px;
+    outline: none;
+}
+
+.memory-input-row button {
+    padding: 10px 15px;
+    border: none;
+    border-radius: 8px;
+    cursor: pointer;
+}
+
+.memory-list {
+    margin-top: 10px;
+}
+
+.memory-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 10px;
+    margin-bottom: 8px;
+    border: 1px solid #ddd;
+    border-radius: 8px;
+}
+
+.memory-text {
+    flex: 1;
+    word-break: break-word;
+}
+
+.delete-memory-button {
+    border: none;
+    background: transparent;
+    cursor: pointer;
+    font-size: 16px;
+}
+
+.memory-empty {
+    font-size: 14px;
+    opacity: 0.65;
+}
+
+.clear-memory-button {
+    width: 100%;
+    margin-top: 15px;
+    padding: 10px;
+    border: none;
+    border-radius: 8px;
+    cursor: pointer;
+}

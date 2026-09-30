@@ -69,7 +69,6 @@ if (menuToggle) {
         function (event) {
 
             event.preventDefault();
-
             event.stopPropagation();
 
             if (
@@ -132,6 +131,8 @@ function addMessage(sender, text) {
         escapeHtml(text || "");
 
 
+    // Render Markdown for DAVA messages
+
     if (
         sender !== "You" &&
         typeof marked !== "undefined"
@@ -146,20 +147,15 @@ function addMessage(sender, text) {
     message.innerHTML = `
 
         <div class="avatar">
-
             ${sender === "You" ? "Y" : "D"}
-
         </div>
-
 
         <div class="message-content">
 
             <strong>${sender}</strong>
 
             <div class="markdown-content">
-
                 ${formattedText}
-
             </div>
 
         </div>
@@ -169,6 +165,8 @@ function addMessage(sender, text) {
 
     chatBox.appendChild(message);
 
+
+    // Highlight code blocks
 
     if (typeof hljs !== "undefined") {
 
@@ -189,7 +187,7 @@ function addMessage(sender, text) {
 
 
 // =====================================
-// TYPING
+// TYPING INDICATOR
 // =====================================
 
 function showTyping() {
@@ -239,7 +237,7 @@ function showTyping() {
 
 
 // =====================================
-// REMOVE TYPING
+// REMOVE TYPING INDICATOR
 // =====================================
 
 function removeTyping() {
@@ -271,7 +269,9 @@ async function sendMessage() {
     }
 
 
-    // Create a new chat if needed
+    // =====================================
+    // CREATE CHAT IF THERE IS NO CHAT
+    // =====================================
 
     if (!currentChatId) {
 
@@ -279,7 +279,7 @@ async function sendMessage() {
 
             const response =
                 await fetch(
-                    "/new-chat",
+                    "/api/chats/new",
                     {
                         method: "POST"
                     }
@@ -288,6 +288,16 @@ async function sendMessage() {
 
             const data =
                 await response.json();
+
+
+            if (!response.ok) {
+
+                throw new Error(
+                    data.error ||
+                    "Could not create a new chat."
+                );
+
+            }
 
 
             currentChatId =
@@ -307,12 +317,21 @@ async function sendMessage() {
                 error
             );
 
+
+            addMessage(
+                "DAVA",
+                "Sorry, I could not create a new chat."
+            );
+
+
             return;
         }
     }
 
 
-    // Show user message
+    // =====================================
+    // SHOW USER MESSAGE
+    // =====================================
 
     addMessage(
         "You",
@@ -323,17 +342,23 @@ async function sendMessage() {
     input.value = "";
 
 
+    // =====================================
+    // SHOW TYPING
+    // =====================================
+
     showTyping();
 
 
-    sendButton.disabled = true;
+    if (sendButton) {
+        sendButton.disabled = true;
+    }
 
 
     try {
 
         const response =
             await fetch(
-                "/chat",
+                "/api/chat",
                 {
                     method: "POST",
 
@@ -362,17 +387,26 @@ async function sendMessage() {
         removeTyping();
 
 
+        // =====================================
+        // HANDLE ERROR
+        // =====================================
+
         if (!response.ok) {
 
             addMessage(
                 "DAVA",
                 data.response ||
+                data.error ||
                 "Something went wrong."
             );
 
             return;
         }
 
+
+        // =====================================
+        // UPDATE CHAT ID
+        // =====================================
 
         if (data.chat_id) {
 
@@ -387,6 +421,10 @@ async function sendMessage() {
 
         }
 
+
+        // =====================================
+        // SHOW DAVA RESPONSE
+        // =====================================
 
         if (data.response) {
 
@@ -404,6 +442,10 @@ async function sendMessage() {
 
         }
 
+
+        // =====================================
+        // REFRESH CHAT HISTORY
+        // =====================================
 
         await loadChats();
 
@@ -429,10 +471,13 @@ async function sendMessage() {
 
     } finally {
 
-        sendButton.disabled =
-            false;
+        if (sendButton) {
+            sendButton.disabled = false;
+        }
 
-        input.focus();
+        if (input) {
+            input.focus();
+        }
 
     }
 }
@@ -490,7 +535,7 @@ if (newChatButton) {
 
                 const response =
                     await fetch(
-                        "/new-chat",
+                        "/api/chats/new",
                         {
                             method: "POST"
                         }
@@ -499,6 +544,16 @@ if (newChatButton) {
 
                 const data =
                     await response.json();
+
+
+                if (!response.ok) {
+
+                    throw new Error(
+                        data.error ||
+                        "Could not create new chat."
+                    );
+
+                }
 
 
                 currentChatId =
@@ -527,7 +582,9 @@ if (newChatButton) {
                 highlightCurrentChat();
 
 
-                input.focus();
+                if (input) {
+                    input.focus();
+                }
 
 
                 closeSidebar();
@@ -538,6 +595,12 @@ if (newChatButton) {
                 console.error(
                     "NEW CHAT ERROR:",
                     error
+                );
+
+
+                addMessage(
+                    "DAVA",
+                    "Sorry, I could not create a new chat."
                 );
 
             }
@@ -557,7 +620,9 @@ async function loadChats() {
     try {
 
         const response =
-            await fetch("/chats");
+            await fetch(
+                "/api/chats"
+            );
 
 
         const data =
@@ -579,6 +644,10 @@ async function loadChats() {
             "";
 
 
+        // =====================================
+        // NO CHATS
+        // =====================================
+
         if (
             !data.chats ||
             data.chats.length === 0
@@ -595,6 +664,10 @@ async function loadChats() {
             return;
         }
 
+
+        // =====================================
+        // DISPLAY CHATS
+        // =====================================
 
         data.chats.forEach(
             function (chat) {
@@ -613,6 +686,8 @@ async function loadChats() {
                 chatItem.dataset.chatId =
                     chat.id;
 
+
+                // Highlight current chat
 
                 if (
                     String(chat.id) ===
@@ -649,7 +724,9 @@ async function loadChats() {
                 `;
 
 
+                // =====================================
                 // DELETE CHAT
+                // =====================================
 
                 const deleteButton =
                     chatItem.querySelector(
@@ -657,110 +734,119 @@ async function loadChats() {
                     );
 
 
-                deleteButton.addEventListener(
-                    "click",
-                    async function (event) {
+                if (deleteButton) {
 
-                        event.stopPropagation();
+                    deleteButton.addEventListener(
+                        "click",
+                        async function (event) {
 
-
-                        const confirmed =
-                            confirm(
-                                "Delete this chat?"
-                            );
+                            event.stopPropagation();
 
 
-                        if (!confirmed) {
-                            return;
-                        }
-
-
-                        try {
-
-                            const response =
-                                await fetch(
-                                    "/delete-chat",
-                                    {
-                                        method: "POST",
-
-                                        headers: {
-                                            "Content-Type":
-                                                "application/json"
-                                        },
-
-                                        body:
-                                            JSON.stringify({
-                                                chat_id:
-                                                    chat.id
-                                            })
-                                    }
+                            const confirmed =
+                                confirm(
+                                    "Delete this chat?"
                                 );
 
 
-                            const result =
-                                await response.json();
-
-
-                            if (!result.success) {
-
-                                alert(
-                                    result.message ||
-                                    "Could not delete chat."
-                                );
-
+                            if (!confirmed) {
                                 return;
                             }
 
 
-                            if (
-                                String(chat.id) ===
-                                String(currentChatId)
-                            ) {
+                            try {
 
-                                currentChatId =
-                                    null;
+                                const response =
+                                    await fetch(
+                                        "/api/chats/" +
+                                        encodeURIComponent(
+                                            chat.id
+                                        ),
+                                        {
+                                            method:
+                                                "DELETE"
+                                        }
+                                    );
 
 
-                                localStorage.removeItem(
-                                    "davaCurrentChatId"
+                                const result =
+                                    await response.json();
+
+
+                                if (!response.ok) {
+
+                                    alert(
+                                        result.error ||
+                                        "Could not delete chat."
+                                    );
+
+                                    return;
+                                }
+
+
+                                // If current chat was deleted
+
+                                if (
+                                    String(chat.id) ===
+                                    String(currentChatId)
+                                ) {
+
+                                    currentChatId =
+                                        null;
+
+
+                                    localStorage.removeItem(
+                                        "davaCurrentChatId"
+                                    );
+
+
+                                    chatBox.innerHTML =
+                                        "";
+
+
+                                    addMessage(
+                                        "DAVA",
+                                        "Chat deleted. Start a new conversation whenever you're ready. 👋"
+                                    );
+
+                                }
+
+
+                                await loadChats();
+
+
+                            } catch (error) {
+
+                                console.error(
+                                    "DELETE ERROR:",
+                                    error
                                 );
 
 
-                                chatBox.innerHTML =
-                                    "";
-
-
-                                addMessage(
-                                    "DAVA",
-                                    "Chat deleted. Start a new conversation whenever you're ready. 👋"
+                                alert(
+                                    "Could not delete chat."
                                 );
 
                             }
 
-
-                            await loadChats();
-
-
-                        } catch (error) {
-
-                            console.error(
-                                "DELETE ERROR:",
-                                error
-                            );
-
                         }
+                    );
 
-                    }
-                );
+                }
 
 
+                // =====================================
                 // OPEN CHAT
+                // =====================================
 
                 chatItem.addEventListener(
                     "click",
                     function () {
 
-                        openChat(chat.id);
+                        openChat(
+                            chat.id
+                        );
+
 
                         closeSidebar();
 
@@ -797,8 +883,10 @@ async function openChat(chatId) {
 
         const response =
             await fetch(
-                "/chat/" +
-                encodeURIComponent(chatId)
+                "/api/chats/" +
+                encodeURIComponent(
+                    chatId
+                )
             );
 
 
@@ -816,7 +904,7 @@ async function openChat(chatId) {
 
 
         currentChatId =
-            data.id;
+            data.id || chatId;
 
 
         localStorage.setItem(
@@ -828,6 +916,10 @@ async function openChat(chatId) {
         chatBox.innerHTML =
             "";
 
+
+        // =====================================
+        // DISPLAY MESSAGES
+        // =====================================
 
         if (data.messages) {
 
@@ -868,7 +960,9 @@ async function openChat(chatId) {
         highlightCurrentChat();
 
 
-        input.focus();
+        if (input) {
+            input.focus();
+        }
 
 
     } catch (error) {
@@ -876,6 +970,12 @@ async function openChat(chatId) {
         console.error(
             "OPEN CHAT ERROR:",
             error
+        );
+
+
+        addMessage(
+            "DAVA",
+            "Sorry, I could not open this chat."
         );
 
     }
@@ -926,49 +1026,43 @@ if (clearChat) {
         "click",
         async function () {
 
-            if (!currentChatId) {
-
-                chatBox.innerHTML =
-                    "";
-
-                addMessage(
-                    "DAVA",
-                    "There is no active chat to clear."
-                );
-
-                return;
-            }
-
+            // There is no separate clear endpoint
+            // in the current Flask backend.
+            // Therefore, create a fresh chat.
 
             try {
 
                 const response =
                     await fetch(
-                        "/clear-chat",
+                        "/api/chats/new",
                         {
-                            method: "POST",
-
-                            headers: {
-                                "Content-Type":
-                                    "application/json"
-                            },
-
-                            body:
-                                JSON.stringify({
-                                    chat_id:
-                                        currentChatId
-                                })
+                            method: "POST"
                         }
                     );
+
+
+                const data =
+                    await response.json();
 
 
                 if (!response.ok) {
 
                     throw new Error(
-                        "Could not clear chat."
+                        data.error ||
+                        "Could not create new chat."
                     );
 
                 }
+
+
+                currentChatId =
+                    data.id;
+
+
+                localStorage.setItem(
+                    "davaCurrentChatId",
+                    currentChatId
+                );
 
 
                 chatBox.innerHTML =
@@ -984,11 +1078,25 @@ if (clearChat) {
                 await loadChats();
 
 
+                highlightCurrentChat();
+
+
+                if (input) {
+                    input.focus();
+                }
+
+
             } catch (error) {
 
                 console.error(
                     "CLEAR ERROR:",
                     error
+                );
+
+
+                addMessage(
+                    "DAVA",
+                    "Could not clear the conversation."
                 );
 
             }
@@ -1003,17 +1111,243 @@ if (clearChat) {
 // MEMORY
 // =====================================
 
+const memoryInput =
+    document.querySelector("#memoryInput");
+
+const saveMemoryButton =
+    document.querySelector("#saveMemoryButton");
+
+const clearMemoryButton =
+    document.querySelector("#clearMemoryButton");
+
+const memoryList =
+    document.querySelector("#memoryList");
+
+
+async function loadMemory() {
+
+    if (!memoryList) {
+        return;
+    }
+
+    memoryList.innerHTML = `
+        <p class="memory-empty">
+            Loading memories...
+        </p>
+    `;
+
+    try {
+
+        const response =
+            await fetch("/api/memory");
+
+        const data =
+            await response.json();
+
+        if (!response.ok) {
+
+            throw new Error(
+                data.error ||
+                "Could not load memory."
+            );
+
+        }
+
+        memoryList.innerHTML = "";
+
+        if (
+            !data.memories ||
+            data.memories.length === 0
+        ) {
+
+            memoryList.innerHTML = `
+                <p class="memory-empty">
+                    DAVA has no saved memories yet.
+                </p>
+            `;
+
+            return;
+        }
+
+
+        data.memories.forEach(
+            function (memory) {
+
+                const memoryItem =
+                    document.createElement("div");
+
+                memoryItem.className =
+                    "memory-item";
+
+                memoryItem.innerHTML = `
+
+                    <div class="memory-text">
+                        ${escapeHtml(memory.content)}
+                    </div>
+
+                    <button
+                        class="delete-memory-button"
+                        title="Delete memory"
+                    >
+                        🗑️
+                    </button>
+
+                `;
+
+
+                const deleteButton =
+                    memoryItem.querySelector(
+                        ".delete-memory-button"
+                    );
+
+
+                if (deleteButton) {
+
+                    deleteButton.addEventListener(
+                        "click",
+                        async function () {
+
+                            try {
+
+                                const response =
+                                    await fetch(
+                                        "/api/memory/" +
+                                        memory.id,
+                                        {
+                                            method: "DELETE"
+                                        }
+                                    );
+
+
+                                const data =
+                                    await response.json();
+
+
+                                if (!response.ok) {
+
+                                    alert(
+                                        data.error ||
+                                        "Could not delete memory."
+                                    );
+
+                                    return;
+                                }
+
+
+                                await loadMemory();
+
+                            } catch (error) {
+
+                                console.error(
+                                    "DELETE MEMORY ERROR:",
+                                    error
+                                );
+
+                                alert(
+                                    "Could not delete memory."
+                                );
+
+                            }
+
+                        }
+                    );
+
+                }
+
+
+                memoryList.appendChild(
+                    memoryItem
+                );
+
+            }
+        );
+
+
+    } catch (error) {
+
+        console.error(
+            "LOAD MEMORY ERROR:",
+            error
+        );
+
+        memoryList.innerHTML = `
+            <p class="memory-empty">
+                Could not load memories.
+            </p>
+        `;
+
+    }
+}
+
+
+// =====================================
+// OPEN MEMORY
+// =====================================
+
 if (memoryButton) {
 
     memoryButton.addEventListener(
         "click",
         async function () {
 
+            if (settingsPanel) {
+
+                settingsPanel.classList.add(
+                    "open"
+                );
+
+            }
+
+            closeSidebar();
+
+            await loadMemory();
+
+        }
+    );
+
+}
+
+
+// =====================================
+// SAVE MEMORY
+// =====================================
+
+if (saveMemoryButton) {
+
+    saveMemoryButton.addEventListener(
+        "click",
+        async function () {
+
+            if (!memoryInput) {
+                return;
+            }
+
+
+            const content =
+                memoryInput.value.trim();
+
+
+            if (!content) {
+
+                alert(
+                    "Please enter something for DAVA to remember."
+                );
+
+                memoryInput.focus();
+
+                return;
+            }
+
+
+            saveMemoryButton.disabled =
+                true;
+
+
             try {
 
                 const response =
                     await fetch(
-                        "/chat",
+                        "/api/memory",
                         {
                             method: "POST",
 
@@ -1022,16 +1356,9 @@ if (memoryButton) {
                                     "application/json"
                             },
 
-                            body:
-                                JSON.stringify({
-
-                                    message:
-                                        "/memory",
-
-                                    chat_id:
-                                        currentChatId
-
-                                })
+                            body: JSON.stringify({
+                                content: content
+                            })
                         }
                     );
 
@@ -1040,19 +1367,37 @@ if (memoryButton) {
                     await response.json();
 
 
-                addMessage(
-                    "DAVA",
-                    data.response ||
-                    "No memory information available."
-                );
+                if (!response.ok) {
 
+                    throw new Error(
+                        data.error ||
+                        "Could not save memory."
+                    );
+
+                }
+
+
+                memoryInput.value = "";
+
+                await loadMemory();
 
             } catch (error) {
 
                 console.error(
-                    "MEMORY ERROR:",
+                    "SAVE MEMORY ERROR:",
                     error
                 );
+
+                alert(
+                    "Could not save memory."
+                );
+
+            } finally {
+
+                saveMemoryButton.disabled =
+                    false;
+
+                memoryInput.focus();
 
             }
 
@@ -1061,6 +1406,101 @@ if (memoryButton) {
 
 }
 
+
+// =====================================
+// ENTER TO SAVE MEMORY
+// =====================================
+
+if (memoryInput) {
+
+    memoryInput.addEventListener(
+        "keydown",
+        function (event) {
+
+            if (event.key === "Enter") {
+
+                event.preventDefault();
+
+                if (saveMemoryButton) {
+
+                    saveMemoryButton.click();
+
+                }
+
+            }
+
+        }
+    );
+
+}
+
+
+// =====================================
+// CLEAR ALL MEMORY
+// =====================================
+
+if (clearMemoryButton) {
+
+    clearMemoryButton.addEventListener(
+        "click",
+        async function () {
+
+            const confirmed =
+                confirm(
+                    "Are you sure you want to delete all saved memories?"
+                );
+
+
+            if (!confirmed) {
+                return;
+            }
+
+
+            try {
+
+                const response =
+                    await fetch(
+                        "/api/memory/clear",
+                        {
+                            method: "POST"
+                        }
+                    );
+
+
+                const data =
+                    await response.json();
+
+
+                if (!response.ok) {
+
+                    throw new Error(
+                        data.error ||
+                        "Could not clear memory."
+                    );
+
+                }
+
+
+                await loadMemory();
+
+
+            } catch (error) {
+
+                console.error(
+                    "CLEAR MEMORY ERROR:",
+                    error
+                );
+
+                alert(
+                    "Could not clear memory."
+                );
+
+            }
+
+        }
+    );
+
+}
 
 // =====================================
 // SETTINGS
@@ -1072,9 +1512,14 @@ if (settingsButton) {
         "click",
         function () {
 
-            settingsPanel.classList.add(
-                "open"
-            );
+            if (settingsPanel) {
+
+                settingsPanel.classList.add(
+                    "open"
+                );
+
+            }
+
 
             closeSidebar();
 
@@ -1090,9 +1535,13 @@ if (closeSettings) {
         "click",
         function () {
 
-            settingsPanel.classList.remove(
-                "open"
-            );
+            if (settingsPanel) {
+
+                settingsPanel.classList.remove(
+                    "open"
+                );
+
+            }
 
         }
     );
@@ -1196,9 +1645,13 @@ if (
     recognition.onstart =
         function () {
 
-            micButton.classList.add(
-                "listening"
-            );
+            if (micButton) {
+
+                micButton.classList.add(
+                    "listening"
+                );
+
+            }
 
         };
 
@@ -1206,9 +1659,13 @@ if (
     recognition.onend =
         function () {
 
-            micButton.classList.remove(
-                "listening"
-            );
+            if (micButton) {
+
+                micButton.classList.remove(
+                    "listening"
+                );
+
+            }
 
         };
 
@@ -1221,11 +1678,15 @@ if (
                     .transcript;
 
 
-            input.value =
-                transcript;
+            if (input) {
+
+                input.value =
+                    transcript;
 
 
-            input.focus();
+                input.focus();
+
+            }
 
         };
 
@@ -1241,42 +1702,49 @@ if (
         };
 
 
-    micButton.addEventListener(
-        "click",
-        function () {
+    if (micButton) {
 
-            try {
+        micButton.addEventListener(
+            "click",
+            function () {
 
-                if (
-                    micButton.classList.contains(
-                        "listening"
-                    )
-                ) {
+                try {
 
-                    recognition.stop();
+                    if (
+                        micButton.classList.contains(
+                            "listening"
+                        )
+                    ) {
 
-                } else {
+                        recognition.stop();
 
-                    recognition.start();
+                    } else {
+
+                        recognition.start();
+
+                    }
+
+                } catch (error) {
+
+                    console.error(
+                        "MIC ERROR:",
+                        error
+                    );
 
                 }
 
-            } catch (error) {
-
-                console.error(
-                    "MIC ERROR:",
-                    error
-                );
-
             }
+        );
 
-        }
-    );
+    }
 
 } else {
 
     if (micButton) {
-        micButton.style.display = "none";
+
+        micButton.style.display =
+            "none";
+
     }
 
 }
@@ -1315,6 +1783,8 @@ if (chatSearch) {
             }
 
 
+            // Show all chats when search is empty
+
             if (!searchText) {
 
                 chatItems.forEach(
@@ -1333,6 +1803,8 @@ if (chatSearch) {
             let found = 0;
 
 
+            // Search each chat
+
             for (
                 const item of chatItems
             ) {
@@ -1345,7 +1817,7 @@ if (chatSearch) {
 
                     const response =
                         await fetch(
-                            "/chat/" +
+                            "/api/chats/" +
                             encodeURIComponent(
                                 chatId
                             )
@@ -1405,6 +1877,7 @@ if (chatSearch) {
 
                         found++;
 
+
                     } else {
 
                         item.style.display =
@@ -1422,6 +1895,10 @@ if (chatSearch) {
 
             }
 
+
+            // =====================================
+            // NO SEARCH RESULTS
+            // =====================================
 
             if (found === 0) {
 
@@ -1443,9 +1920,19 @@ if (chatSearch) {
                     "No chats found.";
 
 
-                document
-                    .querySelector("#chatList")
-                    .appendChild(message);
+                const chatList =
+                    document.querySelector(
+                        "#chatList"
+                    );
+
+
+                if (chatList) {
+
+                    chatList.appendChild(
+                        message
+                    );
+
+                }
 
             }
 
@@ -1494,10 +1981,13 @@ async function startDava() {
 
 
     if (input) {
+
         input.focus();
+
     }
 
 }
 
 
 startDava();
+

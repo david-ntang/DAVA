@@ -91,14 +91,12 @@ def register():
     email = request.form.get("email", "").strip().lower()
     password = request.form.get("password", "")
 
-
     if not name or not email or not password:
 
         return render_template(
             "register.html",
             error="Please fill in all fields."
         )
-
 
     if len(password) < 6:
 
@@ -107,12 +105,9 @@ def register():
             error="Password must be at least 6 characters."
         )
 
-
     password_hash = generate_password_hash(password)
 
-
     connection = get_db()
-
 
     try:
 
@@ -127,7 +122,6 @@ def register():
 
         connection.commit()
 
-
     except sqlite3.IntegrityError:
 
         connection.close()
@@ -137,9 +131,7 @@ def register():
             error="An account with this email already exists."
         )
 
-
     connection.close()
-
 
     return redirect("/login")
 
@@ -167,7 +159,6 @@ def login():
     email = request.form.get("email", "").strip().lower()
     password = request.form.get("password", "")
 
-
     if not email or not password:
 
         return render_template(
@@ -175,18 +166,14 @@ def login():
             error="Please enter your email and password."
         )
 
-
     connection = get_db()
-
 
     user = connection.execute("""
         SELECT * FROM users
         WHERE email = ?
     """, (email,)).fetchone()
 
-
     connection.close()
-
 
     if user is None:
 
@@ -194,7 +181,6 @@ def login():
             "login.html",
             error="Invalid email or password."
         )
-
 
     if not check_password_hash(
         user["password"],
@@ -206,13 +192,9 @@ def login():
             error="Invalid email or password."
         )
 
-
-    # Save user information in the session
-
     session["user_id"] = user["id"]
     session["user_name"] = user["name"]
     session["user_email"] = user["email"]
-
 
     return redirect("/")
 
@@ -242,7 +224,6 @@ def current_user():
             "logged_in": False
         })
 
-
     return jsonify({
         "logged_in": True,
         "id": session["user_id"],
@@ -259,23 +240,28 @@ def current_user():
 def get_chats():
 
     if "user_id" not in session:
-        return jsonify({"error": "Not logged in"}), 401
 
+        return jsonify({
+            "error": "Not logged in"
+        }), 401
 
     chats = get_current_chats()
 
-
     summary = [
         {
-            "id": c["id"],
-            "title": c["title"]
+            "id": chat["id"],
+            "title": chat["title"]
         }
 
-        for c in chats
+        for chat in chats
     ]
 
+    # IMPORTANT:
+    # JavaScript expects { "chats": [...] }
 
-    return jsonify(summary)
+    return jsonify({
+        "chats": summary
+    })
 
 
 # =====================================
@@ -286,14 +272,21 @@ def get_chats():
 def new_chat():
 
     if "user_id" not in session:
-        return jsonify({"error": "Not logged in"}), 401
 
+        return jsonify({
+            "error": "Not logged in"
+        }), 401
 
     chats = get_current_chats()
 
-
-    new_id = len(chats) + 1
-
+    # Use a safe new ID
+    if chats:
+        new_id = max(
+            chat["id"]
+            for chat in chats
+        ) + 1
+    else:
+        new_id = 1
 
     new_item = {
 
@@ -305,9 +298,7 @@ def new_chat():
 
     }
 
-
     chats.append(new_item)
-
 
     return jsonify(new_item)
 
@@ -320,24 +311,24 @@ def new_chat():
 def get_chat_history(chat_id):
 
     if "user_id" not in session:
-        return jsonify({"error": "Not logged in"}), 401
 
+        return jsonify({
+            "error": "Not logged in"
+        }), 401
 
     chats = get_current_chats()
 
-
     chat = next(
         (
-            c for c in chats
-            if c["id"] == chat_id
+            chat for chat in chats
+            if chat["id"] == chat_id
         ),
         None
     )
 
-
     if chat:
-        return jsonify(chat)
 
+        return jsonify(chat)
 
     return jsonify({
         "error": "Chat not found"
@@ -348,21 +339,33 @@ def get_chat_history(chat_id):
 # DELETE CHAT
 # =====================================
 
-@app.route("/api/chats/<int:chat_id>", methods=["DELETE"])
+@app.route(
+    "/api/chats/<int:chat_id>",
+    methods=["DELETE"]
+)
 def delete_chat(chat_id):
 
     if "user_id" not in session:
-        return jsonify({"error": "Not logged in"}), 401
 
+        return jsonify({
+            "error": "Not logged in"
+        }), 401
 
     chats = get_current_chats()
 
+    original_length = len(chats)
 
     chats_db[session["user_id"]] = [
-        c for c in chats
-        if c["id"] != chat_id
+        chat
+        for chat in chats
+        if chat["id"] != chat_id
     ]
 
+    if len(chats_db[session["user_id"]]) == original_length:
+
+        return jsonify({
+            "error": "Chat not found"
+        }), 404
 
     return jsonify({
         "success": True
@@ -377,22 +380,19 @@ def delete_chat(chat_id):
 def handle_message():
 
     if "user_id" not in session:
+
         return jsonify({
             "error": "Not logged in"
         }), 401
 
-
     data = request.get_json() or {}
-
 
     user_message = data.get(
         "message",
         ""
     ).strip()
 
-
     chat_id = data.get("chat_id")
-
 
     if not user_message:
 
@@ -400,27 +400,40 @@ def handle_message():
             "error": "Empty message"
         }), 400
 
-
     chats = get_current_chats()
 
+    # Convert chat_id to integer if possible
+    try:
+        if chat_id is not None:
+            chat_id = int(chat_id)
+    except (TypeError, ValueError):
+        chat_id = None
 
     chat = next(
         (
-            c for c in chats
-            if c["id"] == chat_id
+            chat for chat in chats
+            if chat["id"] == chat_id
         ),
         None
     )
 
+    # =====================================
+    # CREATE CHAT IF NEEDED
+    # =====================================
 
     if not chat:
 
-        chat_id = len(chats) + 1
-
+        if chats:
+            new_id = max(
+                chat["id"]
+                for chat in chats
+            ) + 1
+        else:
+            new_id = 1
 
         chat = {
 
-            "id": chat_id,
+            "id": new_id,
 
             "title": (
                 user_message[:20]
@@ -435,18 +448,25 @@ def handle_message():
 
         }
 
-
         chats.append(chat)
 
 
+    # =====================================
+    # SAVE USER MESSAGE
+    # =====================================
+
     chat["messages"].append({
 
-        "sender": "user",
+        "role": "user",
 
-        "text": user_message
+        "content": user_message
 
     })
 
+
+    # =====================================
+    # DAVA RESPONSE
+    # =====================================
 
     bot_reply = (
         f"Hello from DAVA! "
@@ -454,14 +474,22 @@ def handle_message():
     )
 
 
+    # =====================================
+    # SAVE DAVA MESSAGE
+    # =====================================
+
     chat["messages"].append({
 
-        "sender": "dava",
+        "role": "assistant",
 
-        "text": bot_reply
+        "content": bot_reply
 
     })
 
+
+    # =====================================
+    # UPDATE CHAT TITLE
+    # =====================================
 
     if len(chat["messages"]) <= 2:
 
@@ -475,13 +503,17 @@ def handle_message():
         )
 
 
+    # =====================================
+    # RETURN RESPONSE
+    # =====================================
+
     return jsonify({
 
         "chat_id": chat["id"],
 
         "title": chat["title"],
 
-        "reply": bot_reply
+        "response": bot_reply
 
     })
 
@@ -494,7 +526,6 @@ if __name__ == "__main__":
 
     create_database()
 
-
     print("")
     print("===================================")
     print(" DAVA - David's Virtual Assistant")
@@ -503,7 +534,6 @@ if __name__ == "__main__":
     print("Database ready.")
     print("Starting DAVA...")
     print("")
-
 
     app.run(
         debug=True,

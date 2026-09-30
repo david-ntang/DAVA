@@ -187,12 +187,56 @@
 
         </div>
 
+        <!-- DARK MODE -->
         <div class="setting-item">
 
             <span>Dark Mode</span>
 
             <button id="themeButton">
                 🌙 Toggle
+            </button>
+
+        </div>
+
+        <!-- MEMORY -->
+        <div class="memory-section">
+
+            <div class="memory-title">
+                🧠 <strong>Memory</strong>
+            </div>
+
+            <p class="memory-description">
+                DAVA can remember useful information about you.
+            </p>
+
+            <div class="memory-input-row">
+
+                <input
+                    type="text"
+                    id="memoryInput"
+                    placeholder="What should DAVA remember?"
+                    autocomplete="off"
+                >
+
+                <button id="saveMemoryButton">
+                    Save
+                </button>
+
+            </div>
+
+            <div id="memoryList">
+
+                <p class="memory-empty">
+                    Loading memories...
+                </p>
+
+            </div>
+
+            <button
+                id="clearMemoryButton"
+                class="clear-memory-button"
+            >
+                🗑️ Clear All Memory
             </button>
 
         </div>
