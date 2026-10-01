@@ -2,6 +2,7 @@ from flask import Flask, render_template, request, jsonify, session, redirect
 import sqlite3
 import os
 
+from dotenv import load_dotenv
 from werkzeug.security import generate_password_hash, check_password_hash
 from ollama import chat
 
@@ -12,10 +13,15 @@ from ollama import chat
 
 app = Flask(__name__)
 
-app.secret_key = "dava_secret_key_for_session"
-
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DATABASE = os.path.join(BASE_DIR, "dava.db")
+
+load_dotenv()
+
+app.secret_key = os.getenv(
+    "DAVA_SECRET_KEY",
+    "development-secret-key"
+)
 
 MODEL = "qwen2.5-coder:1.5b"
 
@@ -81,10 +87,6 @@ def create_database():
 
     connection = get_db()
 
-    # ---------------------------------
-    # USERS
-    # ---------------------------------
-
     connection.execute("""
         CREATE TABLE IF NOT EXISTS users (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -93,10 +95,6 @@ def create_database():
             password TEXT NOT NULL
         )
     """)
-
-    # ---------------------------------
-    # CHATS
-    # ---------------------------------
 
     connection.execute("""
         CREATE TABLE IF NOT EXISTS chats (
@@ -112,10 +110,6 @@ def create_database():
         )
     """)
 
-    # ---------------------------------
-    # MESSAGES
-    # ---------------------------------
-
     connection.execute("""
         CREATE TABLE IF NOT EXISTS messages (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -129,10 +123,6 @@ def create_database():
                 ON DELETE CASCADE
         )
     """)
-
-    # ---------------------------------
-    # USER MEMORY
-    # ---------------------------------
 
     connection.execute("""
         CREATE TABLE IF NOT EXISTS memories (
@@ -148,10 +138,14 @@ def create_database():
     """)
 
     connection.commit()
-
     connection.close()
 
 
+# =====================================
+# INITIALIZE DATABASE
+# =====================================
+
+create_database()
 # =====================================
 # LOGIN CHECK
 # =====================================
@@ -1271,7 +1265,6 @@ def handle_message():
 
 if __name__ == "__main__":
 
-    create_database()
 
     print("")
     print("=====================================")
