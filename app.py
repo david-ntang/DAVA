@@ -80,12 +80,9 @@ def get_db():
         "PRAGMA foreign_keys = ON"
     )
 
-    return connection
-
-
-def create_database():
-
-    connection = get_db()
+    # =================================
+    # USERS TABLE
+    # =================================
 
     connection.execute("""
         CREATE TABLE IF NOT EXISTS users (
@@ -95,6 +92,10 @@ def create_database():
             password TEXT NOT NULL
         )
     """)
+
+    # =================================
+    # CHATS TABLE
+    # =================================
 
     connection.execute("""
         CREATE TABLE IF NOT EXISTS chats (
@@ -110,6 +111,10 @@ def create_database():
         )
     """)
 
+    # =================================
+    # MESSAGES TABLE
+    # =================================
+
     connection.execute("""
         CREATE TABLE IF NOT EXISTS messages (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -123,6 +128,10 @@ def create_database():
                 ON DELETE CASCADE
         )
     """)
+
+    # =================================
+    # MEMORIES TABLE
+    # =================================
 
     connection.execute("""
         CREATE TABLE IF NOT EXISTS memories (
@@ -138,14 +147,26 @@ def create_database():
     """)
 
     connection.commit()
-    connection.close()
+
+    return connection
 
 
 # =====================================
 # INITIALIZE DATABASE
 # =====================================
 
+def create_database():
+
+    connection = get_db()
+
+    connection.commit()
+
+    connection.close()
+
+
 create_database()
+
+
 # =====================================
 # LOGIN CHECK
 # =====================================
@@ -1264,7 +1285,6 @@ def handle_message():
 # =====================================
 
 if __name__ == "__main__":
-
 
     print("")
     print("=====================================")
