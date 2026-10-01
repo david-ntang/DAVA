@@ -159,13 +159,31 @@ def create_database():
 
     connection = get_db()
 
-    connection.commit()
+    tables = connection.execute(
+        """
+        SELECT name
+        FROM sqlite_master
+        WHERE type = 'table'
+        ORDER BY name
+        """
+    ).fetchall()
 
+    print("=====================================")
+    print("DATABASE INITIALIZATION")
+    print("=====================================")
+    print("Database path:", DATABASE)
+    print("Database exists:", os.path.exists(DATABASE))
+    print(
+        "Tables:",
+        [table["name"] for table in tables]
+    )
+    print("=====================================")
+
+    connection.commit()
     connection.close()
 
 
 create_database()
-
 
 # =====================================
 # LOGIN CHECK
