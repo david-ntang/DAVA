@@ -487,12 +487,10 @@ def update_chat_title(chat_id, title):
 @app.route("/")
 def index():
 
-    if not is_logged_in():
-
-        return redirect("/login")
-
-    return render_template("index.html")
-
+    return render_template(
+        "index.html",
+        logged_in=is_logged_in()
+    )
 
 # =====================================
 # REGISTER PAGE

@@ -1968,21 +1968,60 @@ function escapeHtml(text) {
 
 async function startDava() {
 
-    await loadChats();
+    try {
+
+        const response =
+            await fetch("/api/user");
+
+        const user =
+            await response.json();
+
+        // =================================
+        // GUEST USER
+        // =================================
+
+        if (!user.logged_in) {
+
+            console.log(
+                "DAVA is running in guest mode."
+            );
+
+            if (input) {
+                input.focus();
+            }
+
+            return;
+        }
 
 
-    if (currentChatId) {
+        // =================================
+        // LOGGED-IN USER
+        // =================================
 
-        await openChat(
-            currentChatId
+        await loadChats();
+
+
+        if (currentChatId) {
+
+            await openChat(
+                currentChatId
+            );
+
+        }
+
+
+        if (input) {
+
+            input.focus();
+
+        }
+
+    } catch (error) {
+
+        console.error(
+            "START DAVA ERROR:",
+            error
         );
-
-    }
-
-
-    if (input) {
-
-        input.focus();
 
     }
 
@@ -1990,4 +2029,3 @@ async function startDava() {
 
 
 startDava();
-

@@ -538,3 +538,89 @@ body.dark-mode .input-area button {
     border-radius: 8px;
     cursor: pointer;
 }
+
+<style>
+
+    .guest-auth-button {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        padding: 9px 16px;
+        border-radius: 8px;
+        text-decoration: none;
+        font-size: 14px;
+        font-weight: 600;
+        color: inherit;
+        border: 1px solid rgba(128, 128, 128, 0.35);
+        background: transparent;
+        transition: 0.2s ease;
+    }
+
+    .guest-auth-button:hover {
+        transform: translateY(-1px);
+        opacity: 0.85;
+    }
+
+    .signup-button {
+        background: #111;
+        color: white;
+        border-color: #111;
+    }
+
+<style>
+
+    .guest-auth-button {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        padding: 9px 16px;
+        border-radius: 8px;
+        text-decoration: none;
+        font-size: 14px;
+        font-weight: 600;
+        color: inherit;
+        border: 1px solid rgba(128, 128, 128, 0.35);
+        background: transparent;
+        transition: 0.2s ease;
+    }
+
+    .guest-auth-button:hover {
+        transform: translateY(-1px);
+        opacity: 0.85;
+    }
+
+    .signup-button {
+        background: #111;
+        color: white;
+        border-color: #111;
+    }
+
+/* =====================================
+   GUEST LOGIN / SIGN UP BUTTONS
+===================================== */
+
+.guest-auth-button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 9px 16px;
+    border-radius: 8px;
+    text-decoration: none;
+    font-size: 14px;
+    font-weight: 600;
+    color: inherit;
+    border: 1px solid rgba(128, 128, 128, 0.35);
+    background: transparent;
+    transition: 0.2s ease;
+}
+
+.guest-auth-button:hover {
+    transform: translateY(-1px);
+    opacity: 0.85;
+}
+
+.signup-button {
+    background: #111;
+    color: white;
+    border-color: #111;
+}

@@ -103,11 +103,25 @@
 
             <div class="header-buttons">
 
-                <button id="clearChat">
-                    🧹 Clear
-                </button>
+    {% if logged_in %}
 
-            </div>
+        <button id="clearChat">
+            🧹 Clear
+        </button>
+
+    {% else %}
+
+        <a href="/login" class="guest-auth-button">
+            Login
+        </a>
+
+        <a href="/register" class="guest-auth-button signup-button">
+            Sign Up
+        </a>
+
+    {% endif %}
+
+</div>
 
         </header>
 
