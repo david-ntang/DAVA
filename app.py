@@ -4,7 +4,7 @@ import os
 
 from dotenv import load_dotenv
 from werkzeug.security import generate_password_hash, check_password_hash
-from ollama import chat
+from ollama import Client
 
 
 # =====================================
@@ -18,12 +18,58 @@ DATABASE = os.path.join(BASE_DIR, "dava.db")
 
 load_dotenv()
 
+
+# =====================================
+# SECRET KEY
+# =====================================
+
 app.secret_key = os.getenv(
     "DAVA_SECRET_KEY",
     "development-secret-key"
 )
 
-MODEL = "qwen2.5-coder:1.5b"
+
+# =====================================
+# OLLAMA CONFIGURATION
+# =====================================
+
+OLLAMA_API_KEY = os.getenv("OLLAMA_API_KEY")
+
+
+if OLLAMA_API_KEY:
+
+    # =================================
+    # PRODUCTION / RENDER
+    # =================================
+
+    print("=====================================")
+    print("OLLAMA MODE: CLOUD")
+    print("=====================================")
+
+    ollama_client = Client(
+        host="https://ollama.com",
+        headers={
+            "Authorization": "Bearer " + OLLAMA_API_KEY
+        }
+    )
+
+    MODEL = "gpt-oss:20b"
+
+else:
+
+    # =================================
+    # LOCAL COMPUTER
+    # =================================
+
+    print("=====================================")
+    print("OLLAMA MODE: LOCAL")
+    print("=====================================")
+
+    ollama_client = Client(
+        host="http://localhost:11434"
+    )
+
+    MODEL = "qwen2.5-coder:1.5b"
 
 
 # =====================================
@@ -33,7 +79,7 @@ MODEL = "qwen2.5-coder:1.5b"
 SYSTEM_PROMPT = """
 You are DAVA, David's Virtual Assistant.
 
-You are a helpful local AI assistant designed especially for beginners
+You are a helpful AI assistant designed especially for beginners
 learning programming and technology.
 
 Your main areas of help are:
@@ -49,12 +95,17 @@ Your main areas of help are:
 - Beginner computer and technology questions
 
 When explaining programming:
+
 1. Use simple English.
 2. Give clear numbered steps when useful.
 3. Give practical examples.
 4. Explain errors clearly.
 5. Avoid unnecessary complexity.
 6. When giving code, make it easy for a beginner to copy and use.
+7. If the user provides code, carefully inspect it before suggesting changes.
+8. When fixing code, provide complete replacement code when appropriate.
+9. Do not unnecessarily change working parts of the user's project.
+10. Be patient when explaining difficult programming concepts.
 
 Be friendly, patient, respectful, and helpful.
 
@@ -186,7 +237,6 @@ def create_database():
 create_database()
 
 
-
 # =====================================
 # LOGIN CHECK
 # =====================================
@@ -290,6 +340,7 @@ def memory_text(user_id):
     memories = get_memory(user_id)
 
     if not memories:
+
         return ""
 
     return "\n".join(
@@ -978,7 +1029,9 @@ def handle_message():
 
         if memories:
 
-            bot_reply = "Here is what I remember about you:\n\n"
+            bot_reply = (
+                "Here is what I remember about you:\n\n"
+            )
 
             for number, item in enumerate(
                 memories,
@@ -1217,7 +1270,7 @@ def handle_message():
 
     try:
 
-        response = chat(
+        response = ollama_client.chat(
             model=MODEL,
             messages=ollama_messages
         )
@@ -1239,8 +1292,8 @@ def handle_message():
 
         return jsonify({
             "error": (
-                "DAVA could not connect to Ollama. "
-                "Make sure Ollama is running."
+                "DAVA could not connect to the AI service. "
+                "Please try again."
             ),
             "details": str(error)
         }), 500
@@ -1312,6 +1365,12 @@ if __name__ == "__main__":
     print("=====================================")
     print(f"Model: {MODEL}")
     print(f"Database: {DATABASE}")
+
+    if OLLAMA_API_KEY:
+        print("AI Service: Ollama Cloud")
+    else:
+        print("AI Service: Local Ollama")
+
     print("URL: http://127.0.0.1:5000")
     print("=====================================")
     print("")
