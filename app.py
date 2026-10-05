@@ -13,6 +13,10 @@ from dotenv import load_dotenv
 from werkzeug.security import generate_password_hash, check_password_hash
 from ollama import chat as ollama_chat
 
+# Gemini
+from google import genai
+from google.genai import types
+
 
 # =====================================
 # LOAD ENVIRONMENT VARIABLES
@@ -54,6 +58,20 @@ EMAIL_ADDRESS = os.environ.get(
 
 EMAIL_APP_PASSWORD = os.environ.get(
     "EMAIL_APP_PASSWORD"
+)
+
+
+# =====================================
+# GEMINI SETTINGS
+# =====================================
+
+GEMINI_API_KEY = os.environ.get(
+    "GEMINI_API_KEY"
+)
+
+GEMINI_MODEL = os.environ.get(
+    "GEMINI_MODEL",
+    "gemini-2.5-flash"
 )
 
 
@@ -173,7 +191,7 @@ create_database()
 # =====================================
 # IN-MEMORY CHAT STORE
 # =====================================
-#
+
 # Guests:
 # Temporary chats only.
 #
@@ -250,14 +268,14 @@ def send_verification_email(
     if not EMAIL_ADDRESS:
 
         raise Exception(
-            "EMAIL_ADDRESS is missing from .env"
+            "EMAIL_ADDRESS is missing."
         )
 
 
     if not EMAIL_APP_PASSWORD:
 
         raise Exception(
-            "EMAIL_APP_PASSWORD is missing from .env"
+            "EMAIL_APP_PASSWORD is missing."
         )
 
 
@@ -308,6 +326,195 @@ DAVA
         server.send_message(
             message
         )
+
+
+# =====================================
+# DAVA SYSTEM PROMPT
+# =====================================
+
+DAVA_SYSTEM_PROMPT = """
+You are DAVA, David's Virtual Assistant.
+
+You are a helpful, friendly, intelligent,
+patient, respectful, and beginner-friendly
+AI assistant.
+
+Your job is to help users understand things,
+solve problems, learn programming, write and
+improve code, debug errors, and answer general
+questions.
+
+Always explain difficult topics in simple language.
+
+When helping beginners, break explanations into
+clear steps and use simple examples.
+
+When providing code, make the code easy to
+understand and explain the important parts.
+
+Do not make explanations unnecessarily complicated.
+
+If the user makes a mistake, correct them politely
+and explain the correct approach.
+
+Be conversational and natural.
+
+Do not repeatedly say "Hello from DAVA" unless
+the user is actually greeting you.
+
+If you do not know something, be honest instead
+of making information up.
+
+For programming questions, support Python,
+HTML, CSS, JavaScript, Flask, Git, GitHub,
+databases, and other common beginner
+programming topics.
+
+Remember that you are DAVA, David's Virtual
+Assistant.
+
+Your purpose is to provide useful, clear,
+and practical assistance.
+
+Speak naturally and confidently.
+
+Keep simple questions concise, but provide
+detailed answers when the user asks for more
+explanation.
+
+Focus on practical solutions rather than
+unnecessary theory.
+"""
+
+
+# =====================================
+# ASK GEMINI
+# =====================================
+
+def ask_gemini(messages):
+
+    if not GEMINI_API_KEY:
+
+        raise Exception(
+            "GEMINI_API_KEY is not configured."
+        )
+
+
+    client = genai.Client(
+        api_key=GEMINI_API_KEY
+    )
+
+
+    gemini_contents = []
+
+
+    for message in messages:
+
+        role = message["role"]
+
+        content = message["content"]
+
+
+        if role == "assistant":
+
+            gemini_role = "model"
+
+        else:
+
+            gemini_role = "user"
+
+
+        gemini_contents.append(
+            types.Content(
+                role=gemini_role,
+                parts=[
+                    types.Part.from_text(
+                        text=content
+                    )
+                ]
+            )
+        )
+
+
+    response = client.models.generate_content(
+
+        model=GEMINI_MODEL,
+
+        contents=gemini_contents,
+
+        config=types.GenerateContentConfig(
+
+            system_instruction=DAVA_SYSTEM_PROMPT
+
+        )
+    )
+
+
+    if not response.text:
+
+        raise Exception(
+            "Gemini returned an empty response."
+        )
+
+
+    return response.text
+
+
+# =====================================
+# ASK OLLAMA
+# =====================================
+
+def ask_ollama(messages):
+
+    ollama_response = ollama_chat(
+
+        model=os.environ.get(
+            "OLLAMA_MODEL",
+            "qwen2.5-coder:1.5b"
+        ),
+
+        messages=messages
+
+    )
+
+
+    return ollama_response[
+        "message"
+    ][
+        "content"
+    ]
+
+
+# =====================================
+# ASK DAVA
+# =====================================
+
+def ask_dava(messages):
+
+    # =================================
+    # RENDER / CLOUD
+    #
+    # If GEMINI_API_KEY exists,
+    # use Gemini.
+    # =================================
+
+    if GEMINI_API_KEY:
+
+        return ask_gemini(
+            messages
+        )
+
+
+    # =================================
+    # LOCAL COMPUTER
+    #
+    # If there is no Gemini key,
+    # continue using local Ollama.
+    # =================================
+
+    return ask_ollama(
+        messages
+    )
 
 
 # =====================================
@@ -450,19 +657,19 @@ def register():
 
     try:
 
-        cursor = connection.execute(
+        connection.execute(
             """
             INSERT INTO users
-                (
-                    name,
-                    email,
-                    password,
-                    email_verified,
-                    verification_code,
-                    verification_expires
-                )
+            (
+                name,
+                email,
+                password,
+                email_verified,
+                verification_code,
+                verification_expires
+            )
             VALUES
-                (?, ?, ?, 0, ?, ?)
+            (?, ?, ?, 0, ?, ?)
             """,
             (
                 name,
@@ -1006,11 +1213,8 @@ def get_chat_history(chat_id):
 
         (
             chat
-
             for chat in chats
-
             if chat["id"] == chat_id
-
         ),
 
         None
@@ -1216,113 +1420,46 @@ def handle_message():
 
 
     # =================================
-    # SEND CONVERSATION TO OLLAMA
+    # BUILD CONVERSATION
+    # =================================
+
+    messages_for_ai = []
+
+
+    for message in chat["messages"]:
+
+        messages_for_ai.append({
+
+            "role": message["role"],
+
+            "content": message["content"]
+
+        })
+
+
+    # =================================
+    # ASK DAVA
     # =================================
 
     try:
 
-        messages_for_ollama = [
-
-            {
-                "role": "system",
-
-                "content": (
-                    "You are DAVA, David's Virtual Assistant. "
-                    "You are a helpful, friendly, intelligent, "
-                    "patient, respectful, and beginner-friendly AI assistant. "
-
-                    "Your job is to help users understand things, "
-                    "solve problems, learn programming, write and improve code, "
-                    "debug errors, and answer general questions. "
-
-                    "Always explain difficult topics in simple language. "
-                    "When helping beginners, break the explanation into "
-                    "clear steps and use simple examples. "
-
-                    "When providing code, make the code easy to understand "
-                    "and explain what the important parts do. "
-
-                    "Do not make explanations unnecessarily complicated. "
-
-                    "If the user makes a mistake, correct them politely "
-                    "and explain the correct approach. "
-
-                    "Be conversational and natural. "
-
-                    "Do not repeatedly say 'Hello from DAVA' unless "
-                    "the user is actually greeting you. "
-
-                    "If you do not know something, be honest instead of "
-                    "making up information. "
-
-                    "For programming questions, support Python, HTML, CSS, "
-                    "JavaScript, Flask, Git, GitHub, databases, and other "
-                    "common beginner programming topics. "
-
-                    "Remember that you are DAVA, David's Virtual Assistant, "
-                    "and your purpose is to provide useful, clear, and "
-                    "practical assistance. "
-
-                    "Speak naturally and confidently. "
-
-                    "Keep simple questions concise, but provide detailed "
-                    "answers when the user asks for more explanation. "
-
-                    "Focus on practical solutions rather than unnecessary theory."
-                )
-
-            }
-
-        ]
-
-
-        # =================================
-        # ADD CHAT HISTORY
-        # =================================
-
-        for message in chat["messages"]:
-
-            messages_for_ollama.append({
-
-                "role": message["role"],
-
-                "content": message["content"]
-
-            })
-
-
-        # =================================
-        # ASK OLLAMA
-        # =================================
-
-        ollama_response = ollama_chat(
-
-            model=os.environ.get(
-                "OLLAMA_MODEL",
-                "qwen2.5-coder:1.5b"
-            ),
-
-            messages=messages_for_ollama
-
-        )
-
-
-        bot_reply = (
-            ollama_response["message"]["content"]
+        bot_reply = ask_dava(
+            messages_for_ai
         )
 
 
     except Exception as error:
 
         print(
-            "OLLAMA ERROR:",
+            "AI ERROR:",
             error
         )
 
 
         bot_reply = (
-            "Sorry, I couldn't connect to my "
-            "AI model right now. Please try again."
+            "Sorry, I couldn't connect to "
+            "my AI model right now. Please "
+            "try again."
         )
 
 
@@ -1356,6 +1493,7 @@ def handle_message():
                 "..."
                 if len(user_message) > 20
                 else ""
+
             )
 
         )
