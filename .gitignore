@@ -1,9 +1,13 @@
 venv/
 .venv/
+
 __pycache__/
 *.pyc
 
 dava.db
+*.db-wal
+*.db-shm
+
 chat_history.json
 chat_history.txt
 chats.json
