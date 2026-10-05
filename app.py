@@ -2,9 +2,23 @@ from flask import Flask, render_template, request, jsonify, session, redirect
 import sqlite3
 import os
 import uuid
+import random
+import smtplib
+
+from datetime import datetime, timedelta
+from email.message import EmailMessage
+
+from dotenv import load_dotenv
 
 from werkzeug.security import generate_password_hash, check_password_hash
 from ollama import chat as ollama_chat
+
+
+# =====================================
+# LOAD ENVIRONMENT VARIABLES
+# =====================================
+
+load_dotenv()
 
 
 # =====================================
@@ -18,13 +32,28 @@ app.secret_key = os.environ.get(
     "dava_secret_key_for_session"
 )
 
+
 BASE_DIR = os.path.dirname(
     os.path.abspath(__file__)
 )
 
+
 DATABASE = os.path.join(
     BASE_DIR,
     "dava.db"
+)
+
+
+# =====================================
+# EMAIL SETTINGS
+# =====================================
+
+EMAIL_ADDRESS = os.environ.get(
+    "EMAIL_ADDRESS"
+)
+
+EMAIL_APP_PASSWORD = os.environ.get(
+    "EMAIL_APP_PASSWORD"
 )
 
 
@@ -41,9 +70,8 @@ def get_db():
     connection.row_factory = sqlite3.Row
 
     connection.execute(
-    "PRAGMA foreign_keys = ON"
-)
-    
+        "PRAGMA foreign_keys = ON"
+    )
 
     return connection
 
@@ -57,64 +85,104 @@ def create_database():
     # =================================
 
     connection.execute("""
-CREATE TABLE IF NOT EXISTS users (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    name TEXT NOT NULL,
-    email TEXT UNIQUE NOT NULL,
-    password TEXT NOT NULL,
-    email_verified INTEGER DEFAULT 0,
-    verification_code TEXT,
-    verification_expires TEXT
-)
+        CREATE TABLE IF NOT EXISTS users (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL,
+            email TEXT UNIQUE NOT NULL,
+            password TEXT NOT NULL,
+            email_verified INTEGER DEFAULT 0,
+            verification_code TEXT,
+            verification_expires TEXT
+        )
     """)
 
     connection.commit()
 
 
-    # =====================================
-    # EMAIL VERIFICATION COLUMNS
-    # =====================================
+    # =================================
+    # MIGRATE OLD DATABASE
+    # =================================
 
     try:
-        connection.execute(
-            """
+
+        connection.execute("""
             ALTER TABLE users
-            ADD COLUMN email_verified INTEGER DEFAULT 0
-            """
-        )
+            ADD COLUMN email_verified
+            INTEGER DEFAULT 0
+        """)
+
     except sqlite3.OperationalError:
+
         pass
 
 
     try:
-        connection.execute(
-            """
+
+        connection.execute("""
             ALTER TABLE users
             ADD COLUMN verification_code TEXT
-            """
-        )
+        """)
+
     except sqlite3.OperationalError:
+
         pass
 
 
     try:
-        connection.execute(
-            """
+
+        connection.execute("""
             ALTER TABLE users
             ADD COLUMN verification_expires TEXT
-            """
-        )
+        """)
+
     except sqlite3.OperationalError:
+
         pass
+
+
+    # =================================
+    # EXISTING USERS
+    #
+    # Users created before email
+    # verification was added remain
+    # verified so they are not locked out.
+    # =================================
+
+    connection.execute("""
+        UPDATE users
+        SET email_verified = 1
+        WHERE email_verified = 0
+        AND verification_code IS NULL
+    """)
 
 
     connection.commit()
 
-
     connection.close()
+
+
+# =====================================
+# CREATE DATABASE WHEN APP STARTS
+#
+# Important for Render/Gunicorn.
+# =====================================
+
+create_database()
+
 
 # =====================================
 # IN-MEMORY CHAT STORE
+# =====================================
+#
+# Guests:
+# Temporary chats only.
+#
+# Logged-in users:
+# Chats belong to their account
+# during the running server.
+#
+# Later we can move these into SQLite
+# for permanent chat history.
 # =====================================
 
 chats_db = {}
@@ -161,6 +229,88 @@ def is_logged_in():
 
 
 # =====================================
+# EMAIL VERIFICATION
+# =====================================
+
+def generate_verification_code():
+
+    return str(
+        random.randint(
+            100000,
+            999999
+        )
+    )
+
+
+def send_verification_email(
+    recipient_email,
+    verification_code
+):
+
+    if not EMAIL_ADDRESS:
+
+        raise Exception(
+            "EMAIL_ADDRESS is missing from .env"
+        )
+
+
+    if not EMAIL_APP_PASSWORD:
+
+        raise Exception(
+            "EMAIL_APP_PASSWORD is missing from .env"
+        )
+
+
+    message = EmailMessage()
+
+    message["Subject"] = (
+        "DAVA Email Verification Code"
+    )
+
+    message["From"] = EMAIL_ADDRESS
+
+    message["To"] = recipient_email
+
+
+    message.set_content(
+        f"""
+Hello,
+
+Welcome to DAVA - David's Virtual Assistant.
+
+Your email verification code is:
+
+{verification_code}
+
+This code will expire in 10 minutes.
+
+If you did not create a DAVA account,
+you can ignore this email.
+
+Regards,
+DAVA
+"""
+    )
+
+
+    with smtplib.SMTP(
+        "smtp.gmail.com",
+        587
+    ) as server:
+
+        server.starttls()
+
+        server.login(
+            EMAIL_ADDRESS,
+            EMAIL_APP_PASSWORD
+        )
+
+        server.send_message(
+            message
+        )
+
+
+# =====================================
 # HOME
 # =====================================
 
@@ -204,10 +354,12 @@ def register():
         ""
     ).strip()
 
+
     email = request.form.get(
         "email",
         ""
     ).strip().lower()
+
 
     password = request.form.get(
         "password",
@@ -242,29 +394,85 @@ def register():
         )
 
 
-    password_hash = generate_password_hash(
-        password
+    # =================================
+    # GENERATE VERIFICATION CODE
+    # =================================
+
+    verification_code = (
+        generate_verification_code()
+    )
+
+
+    verification_expires = (
+        datetime.utcnow()
+        + timedelta(minutes=10)
+    ).isoformat()
+
+
+    password_hash = (
+        generate_password_hash(password)
     )
 
 
     connection = get_db()
 
 
+    # =================================
+    # CHECK EXISTING EMAIL
+    # =================================
+
+    existing_user = connection.execute(
+        """
+        SELECT id
+        FROM users
+        WHERE email = ?
+        """,
+        (email,)
+    ).fetchone()
+
+
+    if existing_user:
+
+        connection.close()
+
+        return render_template(
+            "register.html",
+            error=(
+                "An account with this "
+                "email already exists."
+            )
+        )
+
+
+    # =================================
+    # CREATE UNVERIFIED USER
+    # =================================
+
     try:
 
-        connection.execute(
+        cursor = connection.execute(
             """
             INSERT INTO users
-                (name, email, password)
+                (
+                    name,
+                    email,
+                    password,
+                    email_verified,
+                    verification_code,
+                    verification_expires
+                )
             VALUES
-                (?, ?, ?)
+                (?, ?, ?, 0, ?, ?)
             """,
             (
                 name,
                 email,
-                password_hash
+                password_hash,
+                verification_code,
+                verification_expires
             )
         )
+
 
         connection.commit()
 
@@ -284,7 +492,243 @@ def register():
 
     connection.close()
 
-    return redirect("/login")
+
+    # =================================
+    # SEND VERIFICATION EMAIL
+    # =================================
+
+    try:
+
+        send_verification_email(
+            email,
+            verification_code
+        )
+
+
+    except Exception as error:
+
+        print(
+            "EMAIL ERROR:",
+            error
+        )
+
+
+        # Delete account if email
+        # could not be sent.
+
+        connection = get_db()
+
+        connection.execute(
+            """
+            DELETE FROM users
+            WHERE email = ?
+            """,
+            (email,)
+        )
+
+        connection.commit()
+
+        connection.close()
+
+
+        return render_template(
+            "register.html",
+            error=(
+                "We could not send the "
+                "verification email. "
+                "Please check the email "
+                "settings and try again."
+            )
+        )
+
+
+    # =================================
+    # REMEMBER EMAIL FOR VERIFICATION
+    # =================================
+
+    session["verification_email"] = email
+
+
+    return redirect(
+        "/verify-email"
+    )
+
+
+# =====================================
+# VERIFY EMAIL PAGE
+# =====================================
+
+@app.route("/verify-email")
+def verify_email_page():
+
+    email = session.get(
+        "verification_email"
+    )
+
+
+    if not email:
+
+        return redirect(
+            "/register"
+        )
+
+
+    return render_template(
+        "verify_email.html",
+        email=email
+    )
+
+
+# =====================================
+# VERIFY EMAIL
+# =====================================
+
+@app.route(
+    "/verify-email",
+    methods=["POST"]
+)
+def verify_email():
+
+    email = session.get(
+        "verification_email"
+    )
+
+
+    if not email:
+
+        return redirect(
+            "/register"
+        )
+
+
+    code = request.form.get(
+        "code",
+        ""
+    ).strip()
+
+
+    if not code:
+
+        return render_template(
+            "verify_email.html",
+            email=email,
+            error=(
+                "Please enter the "
+                "verification code."
+            )
+        )
+
+
+    connection = get_db()
+
+
+    user = connection.execute(
+        """
+        SELECT *
+        FROM users
+        WHERE email = ?
+        """,
+        (email,)
+    ).fetchone()
+
+
+    if user is None:
+
+        connection.close()
+
+        return redirect(
+            "/register"
+        )
+
+
+    # =================================
+    # CHECK CODE
+    # =================================
+
+    if user["verification_code"] != code:
+
+        connection.close()
+
+        return render_template(
+            "verify_email.html",
+            email=email,
+            error=(
+                "Incorrect verification code."
+            )
+        )
+
+
+    # =================================
+    # CHECK EXPIRATION
+    # =================================
+
+    try:
+
+        expiration = datetime.fromisoformat(
+            user["verification_expires"]
+        )
+
+
+        if datetime.utcnow() > expiration:
+
+            connection.close()
+
+            return render_template(
+                "verify_email.html",
+                email=email,
+                error=(
+                    "This verification code "
+                    "has expired. Please "
+                    "register again."
+                )
+            )
+
+
+    except Exception:
+
+        connection.close()
+
+        return render_template(
+            "verify_email.html",
+            email=email,
+            error=(
+                "The verification code "
+                "is invalid."
+            )
+        )
+
+
+    # =================================
+    # VERIFY USER
+    # =================================
+
+    connection.execute(
+        """
+        UPDATE users
+        SET
+            email_verified = 1,
+            verification_code = NULL,
+            verification_expires = NULL
+        WHERE email = ?
+        """,
+        (email,)
+    )
+
+
+    connection.commit()
+
+    connection.close()
+
+
+    session.pop(
+        "verification_email",
+        None
+    )
+
+
+    return redirect(
+        "/login?verified=1"
+    )
 
 
 # =====================================
@@ -298,8 +742,15 @@ def login_page():
 
         return redirect("/")
 
+
+    verified = request.args.get(
+        "verified"
+    )
+
+
     return render_template(
-        "login.html"
+        "login.html",
+        verified=verified
     )
 
 
@@ -317,6 +768,7 @@ def login():
         "email",
         ""
     ).strip().lower()
+
 
     password = request.form.get(
         "password",
@@ -359,6 +811,27 @@ def login():
         )
 
 
+    # =================================
+    # CHECK EMAIL VERIFICATION
+    # =================================
+
+    if not user["email_verified"]:
+
+        session["verification_email"] = email
+
+        return render_template(
+            "login.html",
+            error=(
+                "Please verify your email "
+                "before logging in."
+            )
+        )
+
+
+    # =================================
+    # CHECK PASSWORD
+    # =================================
+
     if not check_password_hash(
         user["password"],
         password
@@ -378,7 +851,7 @@ def login():
 
 
     # =================================
-    # Remove guest identity after login
+    # REMOVE GUEST ID AFTER LOGIN
     # =================================
 
     session.pop(
@@ -412,8 +885,11 @@ def current_user():
     if not is_logged_in():
 
         return jsonify({
+
             "logged_in": False,
+
             "guest": True
+
         })
 
 
@@ -474,17 +950,17 @@ def get_chats():
 )
 def new_chat():
 
+    # Guests are allowed to create
+    # temporary chats.
+
     chats = get_current_chats()
 
 
     if chats:
 
         new_id = max(
-
             chat["id"]
-
             for chat in chats
-
         ) + 1
 
     else:
@@ -529,7 +1005,6 @@ def get_chat_history(chat_id):
     chat = next(
 
         (
-
             chat
 
             for chat in chats
@@ -618,10 +1093,12 @@ def handle_message():
 
     data = request.get_json() or {}
 
+
     user_message = data.get(
         "message",
         ""
     ).strip()
+
 
     chat_id = data.get(
         "chat_id"
@@ -635,7 +1112,9 @@ def handle_message():
     if not user_message:
 
         return jsonify({
+
             "error": "Empty message"
+
         }), 400
 
 
@@ -724,7 +1203,7 @@ def handle_message():
 
 
     # =================================
-    # SAVE USER MESSAGE
+    # SAVE USER MESSAGE TEMPORARILY
     # =================================
 
     chat["messages"].append({
@@ -736,9 +1215,9 @@ def handle_message():
     })
 
 
-    # =====================================
+    # =================================
     # SEND CONVERSATION TO OLLAMA
-    # =====================================
+    # =================================
 
     try:
 
@@ -762,12 +1241,14 @@ def handle_message():
 
                     "When providing code, make the code easy to understand "
                     "and explain what the important parts do. "
+
                     "Do not make explanations unnecessarily complicated. "
 
                     "If the user makes a mistake, correct them politely "
                     "and explain the correct approach. "
 
                     "Be conversational and natural. "
+
                     "Do not repeatedly say 'Hello from DAVA' unless "
                     "the user is actually greeting you. "
 
@@ -783,8 +1264,10 @@ def handle_message():
                     "practical assistance. "
 
                     "Speak naturally and confidently. "
+
                     "Keep simple questions concise, but provide detailed "
                     "answers when the user asks for more explanation. "
+
                     "Focus on practical solutions rather than unnecessary theory."
                 )
 
@@ -793,9 +1276,9 @@ def handle_message():
         ]
 
 
-        # =====================================
+        # =================================
         # ADD CHAT HISTORY
-        # =====================================
+        # =================================
 
         for message in chat["messages"]:
 
@@ -808,20 +1291,25 @@ def handle_message():
             })
 
 
-        # =====================================
+        # =================================
         # ASK OLLAMA
-        # =====================================
+        # =================================
 
         ollama_response = ollama_chat(
 
-            model="qwen2.5-coder:1.5b",
+            model=os.environ.get(
+                "OLLAMA_MODEL",
+                "qwen2.5-coder:1.5b"
+            ),
 
             messages=messages_for_ollama
 
         )
 
 
-        bot_reply = ollama_response["message"]["content"]
+        bot_reply = (
+            ollama_response["message"]["content"]
+        )
 
 
     except Exception as error:
@@ -831,17 +1319,16 @@ def handle_message():
             error
         )
 
+
         bot_reply = (
             "Sorry, I couldn't connect to my "
-            "local AI model. Please make sure "
-            "Ollama is running and the model "
-            "`qwen2.5-coder:1.5b` is installed."
+            "AI model right now. Please try again."
         )
 
 
-    # =====================================
+    # =================================
     # SAVE DAVA MESSAGE
-    # =====================================
+    # =================================
 
     chat["messages"].append({
 
@@ -852,9 +1339,9 @@ def handle_message():
     })
 
 
-    # =====================================
+    # =================================
     # UPDATE CHAT TITLE
-    # =====================================
+    # =================================
 
     if len(
         chat["messages"]
@@ -867,70 +1354,16 @@ def handle_message():
             + (
 
                 "..."
-
                 if len(user_message) > 20
-
                 else ""
             )
 
         )
 
 
-    # =====================================
+    # =================================
     # RETURN RESPONSE
-    # =====================================
-
-    return jsonify({
-
-        "chat_id": chat["id"],
-
-        "title": chat["title"],
-
-        "response": bot_reply
-
-    })
-
-
-    # =====================================
-    # SAVE DAVA MESSAGE
-    # =====================================
-
-    chat["messages"].append({
-
-        "role": "assistant",
-
-        "content": bot_reply
-
-    })
-
-
-    # =====================================
-    # UPDATE TITLE
-    # =====================================
-
-    if len(
-        chat["messages"]
-    ) <= 2:
-
-        chat["title"] = (
-
-            user_message[:20]
-
-            + (
-
-                "..."
-
-                if len(user_message) > 20
-
-                else ""
-            )
-
-        )
-
-
-    # =====================================
-    # RETURN RESPONSE
-    # =====================================
+    # =================================
 
     return jsonify({
 
@@ -948,9 +1381,6 @@ def handle_message():
 # =====================================
 
 if __name__ == "__main__":
-
-    create_database()
-
 
     print("")
 
@@ -980,9 +1410,6 @@ if __name__ == "__main__":
 
 
     app.run(
-
         debug=True,
-
         port=5000
-
     )
