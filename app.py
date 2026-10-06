@@ -6,7 +6,6 @@ import uuid
 
 from dotenv import load_dotenv
 from werkzeug.security import generate_password_hash, check_password_hash
-from ollama import chat as ollama_chat
 
 # Gemini
 from google import genai
@@ -114,6 +113,7 @@ chats_db = {}
 
 
 def get_chat_owner_key():
+
     if session.get("user_id"):
         return f"user_{session['user_id']}"
 
@@ -124,6 +124,7 @@ def get_chat_owner_key():
 
 
 def get_current_chats():
+
     owner_key = get_chat_owner_key()
 
     if owner_key not in chats_db:
@@ -620,20 +621,36 @@ BEGINNER-FRIENDLY
 
 
 # =====================================
-# GEMINI
+# GEMINI CONFIGURATION
 # =====================================
 
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY")
 
-GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.8-flash")
+GEMINI_MODEL = os.environ.get(
+    "GEMINI_MODEL",
+    "gemini-3.8-flash"
+)
 
 
-def ask_gemini(messages):
+# =====================================
+# ASK DAVA / GEMINI
+# =====================================
+
+def ask_dava(messages):
+
     if not GEMINI_API_KEY:
-        print("Gemini: No API key found.")
-        return None
+
+        print("DAVA ERROR: GEMINI_API_KEY is not set.")
+
+        return (
+            "DAVA is not configured correctly yet. "
+            "The Gemini API key is missing."
+        )
 
     try:
+
+        print("DAVA: Connecting to Gemini...")
+
         client = genai.Client(
             api_key=GEMINI_API_KEY
         )
@@ -641,8 +658,16 @@ def ask_gemini(messages):
         gemini_contents = []
 
         for message in messages:
-            role = message.get("role", "user")
-            content = message.get("content", "")
+
+            role = message.get(
+                "role",
+                "user"
+            )
+
+            content = message.get(
+                "content",
+                ""
+            )
 
             if role == "assistant":
                 role = "model"
@@ -670,92 +695,29 @@ def ask_gemini(messages):
         )
 
         if response and response.text:
+
+            print("DAVA: Gemini responded successfully.")
+
             return response.text
 
-        return None
+        print("DAVA ERROR: Gemini returned no text.")
 
-    except Exception as error:
-        print("Gemini error:", error)
-        return None
-
-
-# =====================================
-# OLLAMA
-# =====================================
-
-OLLAMA_MODEL = os.environ.get(
-    "OLLAMA_MODEL",
-    "qwen2.5-coder:1.5b"
-)
-
-
-def ask_ollama(messages):
-    try:
-        ollama_messages = [
-            {
-                "role": message.get("role", "user"),
-                "content": message.get("content", "")
-            }
-            for message in messages
-        ]
-
-        response = ollama_chat(
-            model=OLLAMA_MODEL,
-            messages=[
-                {
-                    "role": "system",
-                    "content": DAVA_SYSTEM_PROMPT
-                },
-                *ollama_messages
-            ]
+        return (
+            "I connected to Gemini, but it did not return a response. "
+            "Please try again."
         )
 
-        if response and response.message:
-            return response.message.content
-
-        return None
-
     except Exception as error:
-        print("Ollama error:", error)
-        return None
 
+        print(
+            "DAVA GEMINI ERROR:",
+            repr(error)
+        )
 
-# =====================================
-# ASK DAVA
-# =====================================
-
-def ask_dava(messages):
-
-    # Try Gemini first
-    if GEMINI_API_KEY:
-        print("DAVA: Trying Gemini...")
-
-        response = ask_gemini(messages)
-
-        if response:
-            print("DAVA: Gemini responded.")
-            return response
-
-        print("DAVA: Gemini failed. Falling back to Ollama.")
-
-    else:
-        print("DAVA: No Gemini API key found. Using Ollama.")
-
-    # Try local Ollama
-    print("DAVA: Trying Ollama...")
-
-    response = ask_ollama(messages)
-
-    if response:
-        print("DAVA: Ollama responded.")
-        return response
-
-    print("DAVA: Ollama also failed.")
-
-    return (
-        "Sorry, I couldn't connect to my AI model right now. "
-        "Please make sure Ollama is running and try again."
-    )
+        return (
+            "Sorry, DAVA could not connect to Gemini right now. "
+            "Please try again in a moment."
+        )
 
 
 # =====================================
@@ -764,7 +726,10 @@ def ask_dava(messages):
 
 @app.route("/")
 def home():
-    return render_template("index.html")
+
+    return render_template(
+        "index.html"
+    )
 
 
 # =====================================
@@ -775,9 +740,12 @@ def home():
 def register_page():
 
     if is_logged_in():
+
         return redirect("/")
 
-    return render_template("register.html")
+    return render_template(
+        "register.html"
+    )
 
 
 # =====================================
@@ -804,18 +772,22 @@ def register():
     )
 
     if not name or not email or not password:
+
         return render_template(
             "register.html",
             error="Please fill in all fields."
         )
 
     if len(password) < 6:
+
         return render_template(
             "register.html",
             error="Password must be at least 6 characters."
         )
 
-    password_hash = generate_password_hash(password)
+    password_hash = generate_password_hash(
+        password
+    )
 
     connection = get_db()
 
@@ -829,6 +801,7 @@ def register():
     ).fetchone()
 
     if existing_user:
+
         connection.close()
 
         return render_template(
@@ -837,6 +810,7 @@ def register():
         )
 
     try:
+
         connection.execute(
             """
             INSERT INTO users (
@@ -869,10 +843,9 @@ def register():
 
     connection.close()
 
-    # Email verification is disabled.
-    # User can log in immediately.
-
-    return redirect("/login?registered=1")
+    return redirect(
+        "/login?registered=1"
+    )
 
 
 # =====================================
@@ -883,10 +856,16 @@ def register():
 def login_page():
 
     if is_logged_in():
+
         return redirect("/")
 
-    verified = request.args.get("verified")
-    registered = request.args.get("registered")
+    verified = request.args.get(
+        "verified"
+    )
+
+    registered = request.args.get(
+        "registered"
+    )
 
     return render_template(
         "login.html",
@@ -913,6 +892,7 @@ def login():
     )
 
     if not email or not password:
+
         return render_template(
             "login.html",
             error="Please enter your email and password."
@@ -932,6 +912,7 @@ def login():
     connection.close()
 
     if user is None:
+
         return render_template(
             "login.html",
             error="Invalid email or password."
@@ -941,6 +922,7 @@ def login():
         user["password"],
         password
     ):
+
         return render_template(
             "login.html",
             error="Invalid email or password."
@@ -951,7 +933,10 @@ def login():
     session["user_email"] = user["email"]
 
     # Remove guest session
-    session.pop("guest_id", None)
+    session.pop(
+        "guest_id",
+        None
+    )
 
     return redirect("/")
 
@@ -976,6 +961,7 @@ def logout():
 def api_user():
 
     if not is_logged_in():
+
         return jsonify({
             "logged_in": False
         })
@@ -1011,7 +997,9 @@ def new_chat():
 
     chats = get_current_chats()
 
-    chat_id = str(uuid.uuid4())
+    chat_id = str(
+        uuid.uuid4()
+    )
 
     chat = {
         "id": chat_id,
@@ -1034,7 +1022,10 @@ def new_chat():
 # GET SINGLE CHAT
 # =====================================
 
-@app.route("/api/chats/<chat_id>", methods=["GET"])
+@app.route(
+    "/api/chats/<chat_id>",
+    methods=["GET"]
+)
 def get_chat(chat_id):
 
     chats = get_current_chats()
@@ -1058,7 +1049,10 @@ def get_chat(chat_id):
 # DELETE CHAT
 # =====================================
 
-@app.route("/api/chats/<chat_id>", methods=["DELETE"])
+@app.route(
+    "/api/chats/<chat_id>",
+    methods=["DELETE"]
+)
 def delete_chat(chat_id):
 
     chats = get_current_chats()
@@ -1083,7 +1077,10 @@ def delete_chat(chat_id):
 # CHAT WITH DAVA
 # =====================================
 
-@app.route("/api/chat", methods=["POST"])
+@app.route(
+    "/api/chat",
+    methods=["POST"]
+)
 def api_chat():
 
     data = request.get_json(
@@ -1095,9 +1092,12 @@ def api_chat():
         ""
     ).strip()
 
-    chat_id = data.get("chat_id")
+    chat_id = data.get(
+        "chat_id"
+    )
 
     if not message:
+
         return jsonify({
             "success": False,
             "error": "Please enter a message."
@@ -1120,7 +1120,9 @@ def api_chat():
     # Create a new chat if necessary
     if selected_chat is None:
 
-        chat_id = str(uuid.uuid4())
+        chat_id = str(
+            uuid.uuid4()
+        )
 
         selected_chat = {
             "id": chat_id,
@@ -1144,7 +1146,9 @@ def api_chat():
     })
 
     # Keep recent conversation context
-    messages_for_ai = selected_chat["messages"][-20:]
+    messages_for_ai = (
+        selected_chat["messages"][-20:]
+    )
 
     # Get AI response
     response = ask_dava(
@@ -1169,10 +1173,14 @@ def api_chat():
 # MEMORY API
 # =====================================
 
-@app.route("/api/memory", methods=["GET"])
+@app.route(
+    "/api/memory",
+    methods=["GET"]
+)
 def get_memory():
 
     if not is_logged_in():
+
         return jsonify({
             "memory": []
         })
@@ -1187,10 +1195,14 @@ def get_memory():
     })
 
 
-@app.route("/api/memory", methods=["POST"])
+@app.route(
+    "/api/memory",
+    methods=["POST"]
+)
 def save_memory():
 
     if not is_logged_in():
+
         return jsonify({
             "success": False,
             "error": "You must be logged in."
@@ -1206,6 +1218,7 @@ def save_memory():
     ).strip()
 
     if not memory_text:
+
         return jsonify({
             "success": False,
             "error": "Memory cannot be empty."
@@ -1250,3 +1263,4 @@ if __name__ == "__main__":
         debug=True,
         port=5000
     )
+
