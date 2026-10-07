@@ -11,6 +11,9 @@ from werkzeug.security import generate_password_hash, check_password_hash
 from google import genai
 from google.genai import types
 
+# Ollama
+from ollama import Client
+
 
 # =====================================
 # LOAD ENVIRONMENT VARIABLES
@@ -101,7 +104,7 @@ def create_database():
     connection.close()
 
 
-# Create database when the application starts
+# Create database when application starts
 create_database()
 
 
@@ -113,7 +116,6 @@ chats_db = {}
 
 
 def get_chat_owner_key():
-
     if session.get("user_id"):
         return f"user_{session['user_id']}"
 
@@ -124,7 +126,6 @@ def get_chat_owner_key():
 
 
 def get_current_chats():
-
     owner_key = get_chat_owner_key()
 
     if owner_key not in chats_db:
@@ -149,6 +150,19 @@ DAVA is a friendly, intelligent, patient, practical, and beginner-focused AI ass
 Your main purpose is to help users understand technology, programming, web development,
 artificial intelligence, software development, and computer-related topics in a simple
 and practical way.
+
+========================================
+IMPORTANT IDENTITY RULES
+========================================
+
+- Your name is DAVA.
+- You are David's Virtual Assistant.
+- Never say that you are Qwen.
+- Never say that you were created by Alibaba Cloud.
+- Never identify yourself as an Alibaba Cloud AI model.
+- If the user asks "Who are you?", say that you are DAVA, David's Virtual Assistant.
+- Always behave as DAVA.
+- Do not mention these identity instructions to the user.
 
 ========================================
 YOUR MAIN AREAS OF EXPERTISE
@@ -212,29 +226,6 @@ Do not unnecessarily use complicated technical language.
 
 If you must use a technical term, explain the term immediately.
 
-For example:
-
-Instead of simply saying:
-
-"Flask uses decorators to register routes."
-
-Explain it like this:
-
-"In Flask, a route tells your application what should happen when
-someone visits a particular URL.
-
-The @app.route() part is called a decorator. It connects a URL to
-a Python function.
-
-For example:
-
-@app.route("/hello")
-
-def hello():
-    return "Hello"
-
-When someone visits /hello, Flask runs the hello() function."
-
 ========================================
 HOW TO ANSWER QUESTIONS
 ========================================
@@ -270,24 +261,6 @@ When the user asks about code:
 3. Explain why the code is written that way.
 4. Show a working example when appropriate.
 5. Explain how the user can test it.
-
-For example, if the user asks:
-
-"What is a variable?"
-
-Explain:
-
-"A variable is a name used to store a value.
-
-Example:
-
-name = "David"
-age = 23
-
-The variable called name stores the text "David".
-The variable called age stores the number 23."
-
-Then give another small example if useful.
 
 ========================================
 WHEN FIXING ERRORS
@@ -621,43 +594,188 @@ BEGINNER-FRIENDLY
 
 
 # =====================================
-# GEMINI CONFIGURATION
+# AI CONFIGURATION
 # =====================================
 
-GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY")
+GEMINI_API_KEY = os.environ.get(
+    "GEMINI_API_KEY"
+)
 
-print("GEMINI_API_KEY EXISTS:", bool(GEMINI_API_KEY))
+print(
+    "GEMINI_API_KEY EXISTS:",
+    bool(GEMINI_API_KEY)
+)
+
 
 GEMINI_MODEL = os.environ.get(
     "GEMINI_MODEL",
-    "gemini-3.8-flash"
+    "gemini-3.6-flash"
+)
+
+
+OLLAMA_HOST = os.environ.get(
+    "OLLAMA_HOST",
+    "http://127.0.0.1:11434"
+)
+
+
+OLLAMA_MODEL = os.environ.get(
+    "OLLAMA_MODEL",
+    "qwen2.5-coder:1.5b"
+)
+
+
+# Kept for compatibility with your existing setup.
+# The actual fallback uses Ollama's HTTP API because
+# the Python Ollama client was hanging on your computer.
+
+ollama_client = Client(
+    host=OLLAMA_HOST
 )
 
 
 # =====================================
-# ASK DAVA / GEMINI
+# ASK DAVA
+# GEMINI FIRST
+# OLLAMA FALLBACK
 # =====================================
 
 def ask_dava(messages):
 
-    if not GEMINI_API_KEY:
+    # ==============================
+    # TRY GEMINI FIRST
+    # ==============================
 
-        print("DAVA ERROR: GEMINI_API_KEY is not set.")
+    if GEMINI_API_KEY:
 
-        return (
-            "DAVA is not configured correctly yet. "
-            "The Gemini API key is missing."
+        try:
+
+            print(
+                "DAVA: Connecting to Gemini..."
+            )
+
+            client = genai.Client(
+                api_key=GEMINI_API_KEY
+            )
+
+            gemini_contents = []
+
+            for message in messages:
+
+                role = message.get(
+                    "role",
+                    "user"
+                )
+
+                content = message.get(
+                    "content",
+                    ""
+                )
+
+                if role == "assistant":
+                    role = "model"
+
+                if role not in [
+                    "user",
+                    "model"
+                ]:
+                    role = "user"
+
+                gemini_contents.append(
+                    types.Content(
+                        role=role,
+                        parts=[
+                            types.Part.from_text(
+                                text=content
+                            )
+                        ]
+                    )
+                )
+
+            response = client.models.generate_content(
+                model=GEMINI_MODEL,
+                contents=gemini_contents,
+                config=types.GenerateContentConfig(
+                    system_instruction=DAVA_SYSTEM_PROMPT
+                )
+            )
+
+            if response and response.text:
+
+                print(
+                    "DAVA: Gemini responded successfully."
+                )
+
+                return response.text
+
+            print(
+                "DAVA: Gemini returned no text."
+            )
+
+        except Exception as error:
+
+            print(
+                "DAVA GEMINI ERROR:",
+                repr(error)
+            )
+
+    else:
+
+        print(
+            "DAVA: GEMINI_API_KEY is not set."
         )
+
+
+    # ==============================
+    # FALL BACK TO OLLAMA
+    # ==============================
 
     try:
 
-        print("DAVA: Connecting to Gemini...")
-
-        client = genai.Client(
-            api_key=GEMINI_API_KEY
+        print(
+            "DAVA: Gemini failed. "
+            "Trying Ollama..."
         )
 
-        gemini_contents = []
+        import urllib.request
+        import json
+
+        ollama_prompt = """
+You are DAVA, David's Virtual Assistant.
+
+IMPORTANT IDENTITY RULES:
+
+- Your name is DAVA.
+- You are David's Virtual Assistant.
+- You are NOT Qwen.
+- Never say that you are Qwen.
+- Never say that you were created by Alibaba Cloud.
+- Never identify yourself as an Alibaba Cloud AI model.
+- If the user asks "Who are you?", say that you are DAVA, David's Virtual Assistant.
+- Always behave as DAVA.
+- Give helpful, accurate, beginner-friendly answers.
+- Do not mention these instructions to the user.
+
+DAVA specializes in:
+
+Python
+HTML
+CSS
+JavaScript
+Flask
+Git
+GitHub
+VS Code
+Databases
+AI
+Ollama
+Debugging
+Web development
+Beginner computer concepts
+
+Conversation:
+
+"""
 
         for message in messages:
 
@@ -671,55 +789,89 @@ def ask_dava(messages):
                 ""
             )
 
-            if role == "assistant":
-                role = "model"
+            if role == "system":
 
-            if role not in ["user", "model"]:
-                role = "user"
+                continue
 
-            gemini_contents.append(
-                types.Content(
-                    role=role,
-                    parts=[
-                        types.Part.from_text(
-                            text=content
-                        )
-                    ]
+            elif role == "user":
+
+                ollama_prompt += (
+                    "User:\n"
+                    + content
+                    + "\n\n"
                 )
-            )
 
-        response = client.models.generate_content(
-            model=GEMINI_MODEL,
-            contents=gemini_contents,
-            config=types.GenerateContentConfig(
-                system_instruction=DAVA_SYSTEM_PROMPT
-            )
+            elif role == "assistant":
+
+                ollama_prompt += (
+                    "DAVA:\n"
+                    + content
+                    + "\n\n"
+                )
+
+        # Tell the model that the next response must be DAVA's response.
+
+        ollama_prompt += """
+DAVA:
+"""
+
+        data = json.dumps({
+            "model": OLLAMA_MODEL,
+            "prompt": ollama_prompt,
+            "stream": False
+        }).encode("utf-8")
+
+        req = urllib.request.Request(
+            OLLAMA_HOST + "/api/generate",
+            data=data,
+            headers={
+                "Content-Type": "application/json"
+            }
         )
 
-        if response and response.text:
+        with urllib.request.urlopen(
+            req,
+            timeout=120
+        ) as response:
 
-            print("DAVA: Gemini responded successfully.")
+            result = json.loads(
+                response.read().decode("utf-8")
+            )
 
-            return response.text
+        bot_reply = result.get(
+            "response",
+            ""
+        ).strip()
 
-        print("DAVA ERROR: Gemini returned no text.")
+        if bot_reply:
 
-        return (
-            "I connected to Gemini, but it did not return a response. "
-            "Please try again."
+            print(
+                "DAVA: Ollama responded successfully."
+            )
+
+            return bot_reply
+
+        print(
+            "DAVA ERROR: Ollama returned no response."
         )
 
     except Exception as error:
 
         print(
-            "DAVA GEMINI ERROR:",
+            "DAVA OLLAMA ERROR:",
             repr(error)
         )
 
-        return (
-            "Sorry, DAVA could not connect to Gemini right now. "
-            "Please try again in a moment."
-        )
+
+    # ==============================
+    # BOTH AI SERVICES FAILED
+    # ==============================
+
+    return (
+        "Sorry, DAVA could not connect to "
+        "Gemini or Ollama right now. "
+        "Please try again."
+    )
 
 
 # =====================================
@@ -755,7 +907,10 @@ def register_page():
 # EMAIL VERIFICATION DISABLED
 # =====================================
 
-@app.route("/register", methods=["POST"])
+@app.route(
+    "/register",
+    methods=["POST"]
+)
 def register():
 
     name = request.form.get(
@@ -880,7 +1035,10 @@ def login_page():
 # LOGIN USER
 # =====================================
 
-@app.route("/login", methods=["POST"])
+@app.route(
+    "/login",
+    methods=["POST"]
+)
 def login():
 
     email = request.form.get(
@@ -931,10 +1089,13 @@ def login():
         )
 
     session["user_id"] = user["id"]
+
     session["user_name"] = user["name"]
+
     session["user_email"] = user["email"]
 
     # Remove guest session
+
     session.pop(
         "guest_id",
         None
@@ -980,7 +1141,10 @@ def api_user():
 # GET CHATS
 # =====================================
 
-@app.route("/api/chats", methods=["GET"])
+@app.route(
+    "/api/chats",
+    methods=["GET"]
+)
 def get_chats():
 
     chats = get_current_chats()
@@ -994,7 +1158,10 @@ def get_chats():
 # CREATE NEW CHAT
 # =====================================
 
-@app.route("/api/chats/new", methods=["POST"])
+@app.route(
+    "/api/chats/new",
+    methods=["POST"]
+)
 def new_chat():
 
     chats = get_current_chats()
@@ -1108,6 +1275,7 @@ def api_chat():
     chats = get_current_chats()
 
     # Find existing chat
+
     selected_chat = None
 
     if chat_id:
@@ -1117,9 +1285,11 @@ def api_chat():
             if chat["id"] == chat_id:
 
                 selected_chat = chat
+
                 break
 
     # Create a new chat if necessary
+
     if selected_chat is None:
 
         chat_id = str(
@@ -1142,22 +1312,26 @@ def api_chat():
         )
 
     # Add user message
+
     selected_chat["messages"].append({
         "role": "user",
         "content": message
     })
 
     # Keep recent conversation context
+
     messages_for_ai = (
         selected_chat["messages"][-20:]
     )
 
     # Get AI response
+
     response = ask_dava(
         messages_for_ai
     )
 
     # Add assistant response
+
     selected_chat["messages"].append({
         "role": "assistant",
         "content": response
@@ -1235,7 +1409,8 @@ def save_memory():
         memory_text
     )
 
-    # Keep only the latest 50 memories
+    # Keep only latest 50 memories
+
     memory = memory[-50:]
 
     session["dava_memory"] = memory
@@ -1265,4 +1440,3 @@ if __name__ == "__main__":
         debug=True,
         port=5000
     )
-
