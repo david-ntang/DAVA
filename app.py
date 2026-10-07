@@ -642,17 +642,15 @@ ollama_client = Client(
 
 def ask_dava(messages):
 
-    # ==============================
-    # TRY GEMINI FIRST
-    # ==============================
+    # =================================
+    # TRY GEMINI
+    # =================================
 
     if GEMINI_API_KEY:
 
         try:
 
-            print(
-                "DAVA: Connecting to Gemini..."
-            )
+            print("DAVA: Connecting to Gemini...")
 
             client = genai.Client(
                 api_key=GEMINI_API_KEY
@@ -675,10 +673,7 @@ def ask_dava(messages):
                 if role == "assistant":
                     role = "model"
 
-                if role not in [
-                    "user",
-                    "model"
-                ]:
+                if role not in ["user", "model"]:
                     role = "user"
 
                 gemini_contents.append(
@@ -692,30 +687,65 @@ def ask_dava(messages):
                     )
                 )
 
-            response = client.models.generate_content(
-                model=GEMINI_MODEL,
-                contents=gemini_contents,
-                config=types.GenerateContentConfig(
-                    system_instruction=DAVA_SYSTEM_PROMPT
-                )
-            )
+            # =================================
+            # GEMINI RETRY
+            # =================================
 
-            if response and response.text:
+            max_attempts = 3
 
-                print(
-                    "DAVA: Gemini responded successfully."
-                )
+            for attempt in range(1, max_attempts + 1):
 
-                return response.text
+                try:
 
-            print(
-                "DAVA: Gemini returned no text."
-            )
+                    print(
+                        f"DAVA: Gemini attempt "
+                        f"{attempt}/{max_attempts}..."
+                    )
+
+                    response = client.models.generate_content(
+                        model=GEMINI_MODEL,
+                        contents=gemini_contents,
+                        config=types.GenerateContentConfig(
+                            system_instruction=DAVA_SYSTEM_PROMPT
+                        )
+                    )
+
+                    if response and response.text:
+
+                        print(
+                            "DAVA: Gemini responded successfully."
+                        )
+
+                        return response.text
+
+                    print(
+                        "DAVA: Gemini returned no text."
+                    )
+
+                except Exception as error:
+
+                    print(
+                        f"DAVA GEMINI ATTEMPT {attempt} ERROR:",
+                        repr(error)
+                    )
+
+                    if attempt < max_attempts:
+
+                        import time
+
+                        wait_time = 2 ** attempt
+
+                        print(
+                            f"DAVA: Waiting "
+                            f"{wait_time} seconds before retry..."
+                        )
+
+                        time.sleep(wait_time)
 
         except Exception as error:
 
             print(
-                "DAVA GEMINI ERROR:",
+                "DAVA GEMINI SETUP ERROR:",
                 repr(error)
             )
 
@@ -726,15 +756,14 @@ def ask_dava(messages):
         )
 
 
-    # ==============================
-    # FALL BACK TO OLLAMA
-    # ==============================
+    # =================================
+    # OLLAMA FALLBACK
+    # =================================
 
     try:
 
         print(
-            "DAVA: Gemini failed. "
-            "Trying Ollama..."
+            "DAVA: Gemini failed. Trying Ollama..."
         )
 
         import urllib.request
@@ -809,8 +838,6 @@ Conversation:
                     + "\n\n"
                 )
 
-        # Tell the model that the next response must be DAVA's response.
-
         ollama_prompt += """
 DAVA:
 """
@@ -852,7 +879,7 @@ DAVA:
             return bot_reply
 
         print(
-            "DAVA ERROR: Ollama returned no response."
+            "DAVA: Ollama returned no response."
         )
 
     except Exception as error:
@@ -863,16 +890,15 @@ DAVA:
         )
 
 
-    # ==============================
-    # BOTH AI SERVICES FAILED
-    # ==============================
+    # =================================
+    # BOTH SERVICES FAILED
+    # =================================
 
     return (
         "Sorry, DAVA could not connect to "
         "Gemini or Ollama right now. "
         "Please try again."
     )
-
 
 # =====================================
 # HOME
