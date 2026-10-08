@@ -3,6 +3,9 @@ from flask import Flask, render_template, request, jsonify, session, redirect
 import sqlite3
 import os
 import uuid
+import time
+import urllib.request
+import json
 
 from dotenv import load_dotenv
 from werkzeug.security import generate_password_hash, check_password_hash
@@ -43,13 +46,20 @@ DATABASE = os.path.join(BASE_DIR, "dava.db")
 
 
 def get_db():
+
     connection = sqlite3.connect(DATABASE)
+
     connection.row_factory = sqlite3.Row
-    connection.execute("PRAGMA foreign_keys = ON")
+
+    connection.execute(
+        "PRAGMA foreign_keys = ON"
+    )
+
     return connection
 
 
 def create_database():
+
     connection = get_db()
 
     connection.execute(
@@ -67,29 +77,41 @@ def create_database():
     )
 
     # Make sure older databases have the required columns
+
     try:
+
         connection.execute(
             "ALTER TABLE users ADD COLUMN email_verified INTEGER DEFAULT 1"
         )
+
     except sqlite3.OperationalError:
+
         pass
 
     try:
+
         connection.execute(
             "ALTER TABLE users ADD COLUMN verification_code TEXT"
         )
+
     except sqlite3.OperationalError:
+
         pass
 
     try:
+
         connection.execute(
             "ALTER TABLE users ADD COLUMN verification_expires TEXT"
         )
+
     except sqlite3.OperationalError:
+
         pass
 
     # Existing users are treated as verified
+
     try:
+
         connection.execute(
             """
             UPDATE users
@@ -97,14 +119,18 @@ def create_database():
             WHERE email_verified IS NULL
             """
         )
+
     except sqlite3.OperationalError:
+
         pass
 
     connection.commit()
+
     connection.close()
 
 
 # Create database when application starts
+
 create_database()
 
 
@@ -116,26 +142,36 @@ chats_db = {}
 
 
 def get_chat_owner_key():
+
     if session.get("user_id"):
+
         return f"user_{session['user_id']}"
 
     if not session.get("guest_id"):
-        session["guest_id"] = str(uuid.uuid4())
+
+        session["guest_id"] = str(
+            uuid.uuid4()
+        )
 
     return f"guest_{session['guest_id']}"
 
 
 def get_current_chats():
+
     owner_key = get_chat_owner_key()
 
     if owner_key not in chats_db:
+
         chats_db[owner_key] = []
 
     return chats_db[owner_key]
 
 
 def is_logged_in():
-    return bool(session.get("user_id"))
+
+    return bool(
+        session.get("user_id")
+    )
 
 
 # =====================================
@@ -607,10 +643,13 @@ print(
 )
 
 
-GEMINI_MODEL = os.environ.get(
-    "GEMINI_MODEL",
-    "gemini-3.6-flash"
-)
+# Try these models in this order.
+# If one fails, DAVA tries the next one.
+
+GEMINI_MODELS = [
+    "gemini-3.6-flash",
+    "gemini-3.8-flash"
+]
 
 
 OLLAMA_HOST = os.environ.get(
@@ -625,9 +664,8 @@ OLLAMA_MODEL = os.environ.get(
 )
 
 
-# Kept for compatibility with your existing setup.
-# The actual fallback uses Ollama's HTTP API because
-# the Python Ollama client was hanging on your computer.
+# Kept for compatibility with the existing setup.
+# The actual fallback uses Ollama's HTTP API.
 
 ollama_client = Client(
     host=OLLAMA_HOST
@@ -650,7 +688,9 @@ def ask_dava(messages):
 
         try:
 
-            print("DAVA: Connecting to Gemini...")
+            print(
+                "DAVA: Connecting to Gemini..."
+            )
 
             client = genai.Client(
                 api_key=GEMINI_API_KEY
@@ -671,9 +711,14 @@ def ask_dava(messages):
                 )
 
                 if role == "assistant":
+
                     role = "model"
 
-                if role not in ["user", "model"]:
+                if role not in [
+                    "user",
+                    "model"
+                ]:
+
                     role = "user"
 
                 gemini_contents.append(
@@ -687,23 +732,22 @@ def ask_dava(messages):
                     )
                 )
 
+
             # =================================
-            # GEMINI RETRY
+            # TRY GEMINI MODELS
             # =================================
 
-            max_attempts = 3
+            for gemini_model in GEMINI_MODELS:
 
-            for attempt in range(1, max_attempts + 1):
+                print(
+                    f"DAVA: Trying Gemini model: "
+                    f"{gemini_model}"
+                )
 
                 try:
 
-                    print(
-                        f"DAVA: Gemini attempt "
-                        f"{attempt}/{max_attempts}..."
-                    )
-
                     response = client.models.generate_content(
-                        model=GEMINI_MODEL,
+                        model=gemini_model,
                         contents=gemini_contents,
                         config=types.GenerateContentConfig(
                             system_instruction=DAVA_SYSTEM_PROMPT
@@ -713,34 +757,77 @@ def ask_dava(messages):
                     if response and response.text:
 
                         print(
-                            "DAVA: Gemini responded successfully."
+                            f"DAVA: {gemini_model} "
+                            "responded successfully."
                         )
 
                         return response.text
 
                     print(
-                        "DAVA: Gemini returned no text."
+                        f"DAVA: {gemini_model} "
+                        "returned no text."
                     )
 
                 except Exception as error:
 
+                    error_text = str(error)
+
                     print(
-                        f"DAVA GEMINI ATTEMPT {attempt} ERROR:",
+                        f"DAVA GEMINI ERROR "
+                        f"({gemini_model}):",
                         repr(error)
                     )
 
-                    if attempt < max_attempts:
 
-                        import time
+                    # =============================
+                    # QUOTA ERROR
+                    # =============================
 
-                        wait_time = 2 ** attempt
+                    if "429" in error_text:
 
                         print(
-                            f"DAVA: Waiting "
-                            f"{wait_time} seconds before retry..."
+                            f"DAVA: {gemini_model} "
+                            "quota exceeded."
                         )
 
-                        time.sleep(wait_time)
+                        print(
+                            "DAVA: Trying the next "
+                            "Gemini model..."
+                        )
+
+                        continue
+
+
+                    # =============================
+                    # SERVER / HIGH DEMAND ERROR
+                    # =============================
+
+                    if "503" in error_text:
+
+                        print(
+                            f"DAVA: {gemini_model} "
+                            "is temporarily unavailable."
+                        )
+
+                        print(
+                            "DAVA: Trying the next "
+                            "Gemini model..."
+                        )
+
+                        continue
+
+
+                    # =============================
+                    # OTHER GEMINI ERROR
+                    # =============================
+
+                    print(
+                        "DAVA: Trying the next "
+                        "Gemini model..."
+                    )
+
+                    continue
+
 
         except Exception as error:
 
@@ -763,11 +850,9 @@ def ask_dava(messages):
     try:
 
         print(
-            "DAVA: Gemini failed. Trying Ollama..."
+            "DAVA: Gemini failed. "
+            "Trying Ollama..."
         )
-
-        import urllib.request
-        import json
 
         ollama_prompt = """
 You are DAVA, David's Virtual Assistant.
@@ -838,15 +923,18 @@ Conversation:
                     + "\n\n"
                 )
 
+
         ollama_prompt += """
 DAVA:
 """
+
 
         data = json.dumps({
             "model": OLLAMA_MODEL,
             "prompt": ollama_prompt,
             "stream": False
         }).encode("utf-8")
+
 
         req = urllib.request.Request(
             OLLAMA_HOST + "/api/generate",
@@ -855,6 +943,7 @@ DAVA:
                 "Content-Type": "application/json"
             }
         )
+
 
         with urllib.request.urlopen(
             req,
@@ -865,10 +954,12 @@ DAVA:
                 response.read().decode("utf-8")
             )
 
+
         bot_reply = result.get(
             "response",
             ""
         ).strip()
+
 
         if bot_reply:
 
@@ -878,9 +969,11 @@ DAVA:
 
             return bot_reply
 
+
         print(
             "DAVA: Ollama returned no response."
         )
+
 
     except Exception as error:
 
@@ -899,6 +992,7 @@ DAVA:
         "Gemini or Ollama right now. "
         "Please try again."
     )
+
 
 # =====================================
 # HOME
@@ -954,12 +1048,14 @@ def register():
         ""
     )
 
+
     if not name or not email or not password:
 
         return render_template(
             "register.html",
             error="Please fill in all fields."
         )
+
 
     if len(password) < 6:
 
@@ -968,11 +1064,14 @@ def register():
             error="Password must be at least 6 characters."
         )
 
+
     password_hash = generate_password_hash(
         password
     )
 
+
     connection = get_db()
+
 
     existing_user = connection.execute(
         """
@@ -983,6 +1082,7 @@ def register():
         (email,)
     ).fetchone()
 
+
     if existing_user:
 
         connection.close()
@@ -991,6 +1091,7 @@ def register():
             "register.html",
             error="An account with this email already exists."
         )
+
 
     try:
 
@@ -1015,6 +1116,7 @@ def register():
 
         connection.commit()
 
+
     except sqlite3.IntegrityError:
 
         connection.close()
@@ -1024,7 +1126,9 @@ def register():
             error="An account with this email already exists."
         )
 
+
     connection.close()
+
 
     return redirect(
         "/login?registered=1"
@@ -1042,6 +1146,7 @@ def login_page():
 
         return redirect("/")
 
+
     verified = request.args.get(
         "verified"
     )
@@ -1049,6 +1154,7 @@ def login_page():
     registered = request.args.get(
         "registered"
     )
+
 
     return render_template(
         "login.html",
@@ -1077,6 +1183,7 @@ def login():
         ""
     )
 
+
     if not email or not password:
 
         return render_template(
@@ -1084,7 +1191,9 @@ def login():
             error="Please enter your email and password."
         )
 
+
     connection = get_db()
+
 
     user = connection.execute(
         """
@@ -1095,7 +1204,9 @@ def login():
         (email,)
     ).fetchone()
 
+
     connection.close()
+
 
     if user is None:
 
@@ -1103,6 +1214,7 @@ def login():
             "login.html",
             error="Invalid email or password."
         )
+
 
     if not check_password_hash(
         user["password"],
@@ -1114,11 +1226,13 @@ def login():
             error="Invalid email or password."
         )
 
+
     session["user_id"] = user["id"]
 
     session["user_name"] = user["name"]
 
     session["user_email"] = user["email"]
+
 
     # Remove guest session
 
@@ -1126,6 +1240,7 @@ def login():
         "guest_id",
         None
     )
+
 
     return redirect("/")
 
@@ -1154,6 +1269,7 @@ def api_user():
         return jsonify({
             "logged_in": False
         })
+
 
     return jsonify({
         "logged_in": True,
@@ -1192,9 +1308,11 @@ def new_chat():
 
     chats = get_current_chats()
 
+
     chat_id = str(
         uuid.uuid4()
     )
+
 
     chat = {
         "id": chat_id,
@@ -1202,10 +1320,12 @@ def new_chat():
         "messages": []
     }
 
+
     chats.insert(
         0,
         chat
     )
+
 
     return jsonify({
         "success": True,
@@ -1225,6 +1345,7 @@ def get_chat(chat_id):
 
     chats = get_current_chats()
 
+
     for chat in chats:
 
         if chat["id"] == chat_id:
@@ -1233,6 +1354,7 @@ def get_chat(chat_id):
                 "success": True,
                 "chat": chat
             })
+
 
     return jsonify({
         "success": False,
@@ -1252,6 +1374,7 @@ def delete_chat(chat_id):
 
     chats = get_current_chats()
 
+
     for index, chat in enumerate(chats):
 
         if chat["id"] == chat_id:
@@ -1261,6 +1384,7 @@ def delete_chat(chat_id):
             return jsonify({
                 "success": True
             })
+
 
     return jsonify({
         "success": False,
@@ -1282,14 +1406,17 @@ def api_chat():
         silent=True
     ) or {}
 
+
     message = data.get(
         "message",
         ""
     ).strip()
 
+
     chat_id = data.get(
         "chat_id"
     )
+
 
     if not message:
 
@@ -1298,11 +1425,14 @@ def api_chat():
             "error": "Please enter a message."
         }), 400
 
+
     chats = get_current_chats()
+
 
     # Find existing chat
 
     selected_chat = None
+
 
     if chat_id:
 
@@ -1314,6 +1444,7 @@ def api_chat():
 
                 break
 
+
     # Create a new chat if necessary
 
     if selected_chat is None:
@@ -1321,6 +1452,7 @@ def api_chat():
         chat_id = str(
             uuid.uuid4()
         )
+
 
         selected_chat = {
             "id": chat_id,
@@ -1332,10 +1464,12 @@ def api_chat():
             "messages": []
         }
 
+
         chats.insert(
             0,
             selected_chat
         )
+
 
     # Add user message
 
@@ -1344,11 +1478,13 @@ def api_chat():
         "content": message
     })
 
+
     # Keep recent conversation context
 
     messages_for_ai = (
         selected_chat["messages"][-20:]
     )
+
 
     # Get AI response
 
@@ -1356,12 +1492,14 @@ def api_chat():
         messages_for_ai
     )
 
+
     # Add assistant response
 
     selected_chat["messages"].append({
         "role": "assistant",
         "content": response
     })
+
 
     return jsonify({
         "success": True,
@@ -1387,10 +1525,12 @@ def get_memory():
             "memory": []
         })
 
+
     memory = session.get(
         "dava_memory",
         []
     )
+
 
     return jsonify({
         "memory": memory
@@ -1410,14 +1550,17 @@ def save_memory():
             "error": "You must be logged in."
         }), 401
 
+
     data = request.get_json(
         silent=True
     ) or {}
+
 
     memory_text = data.get(
         "memory",
         ""
     ).strip()
+
 
     if not memory_text:
 
@@ -1426,20 +1569,25 @@ def save_memory():
             "error": "Memory cannot be empty."
         }), 400
 
+
     memory = session.get(
         "dava_memory",
         []
     )
 
+
     memory.append(
         memory_text
     )
+
 
     # Keep only latest 50 memories
 
     memory = memory[-50:]
 
+
     session["dava_memory"] = memory
+
 
     return jsonify({
         "success": True,
@@ -1454,13 +1602,31 @@ def save_memory():
 if __name__ == "__main__":
 
     print("")
-    print("===================================")
-    print(" DAVA - David's Virtual Assistant")
-    print("===================================")
+
+    print(
+        "==================================="
+    )
+
+    print(
+        " DAVA - David's Virtual Assistant"
+    )
+
+    print(
+        "==================================="
+    )
+
     print("")
-    print("Database ready.")
-    print("Starting DAVA...")
+
+    print(
+        "Database ready."
+    )
+
+    print(
+        "Starting DAVA..."
+    )
+
     print("")
+
 
     app.run(
         debug=True,
