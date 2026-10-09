@@ -647,10 +647,9 @@ print(
 # If one fails, DAVA tries the next one.
 
 GEMINI_MODELS = [
-    "gemini-3.6-flash",
-    "gemini-3.8-flash"
+    "gemini-3.5-flash-lite",
+    "gemini-3.6-flash"
 ]
-
 
 OLLAMA_HOST = os.environ.get(
     "OLLAMA_HOST",
