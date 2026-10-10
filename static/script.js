@@ -1046,13 +1046,12 @@ if (clearChat) {
 
 
                 if (!response.ok) {
+    const errorText = await response.text();
 
-                    throw new Error(
-                        data.error ||
-                        "Could not create new chat."
-                    );
-
-                }
+    throw new Error(
+        `Chat request failed (${response.status}): ${errorText}`
+    );
+}
 
 
                 currentChatId =
@@ -1095,9 +1094,9 @@ if (clearChat) {
 
 
                 addMessage(
-                    "DAVA",
-                    "Could not clear the conversation."
-                );
+    "DAVA",
+    `Sorry, I could not open this ch_at. ${error.message}`
+);
 
             }
 

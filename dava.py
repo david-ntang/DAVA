@@ -1,28 +1,20 @@
-from flask import (
-    Flask,
-    render_template,
-    request,
-    jsonify,
-    session,
-    redirect
-)
+from flask import Flask, render_template, request, jsonify, session, redirect
 
 import sqlite3
 import os
 import uuid
-import random
-import smtplib
-
-from datetime import datetime, timedelta
-from email.message import EmailMessage
+import time
+import urllib.request
+import json
 
 from dotenv import load_dotenv
+from werkzeug.security import generate_password_hash, check_password_hash
 
-from werkzeug.security import (
-    generate_password_hash,
-    check_password_hash
-)
+# Gemini
+from google import genai
+from google.genai import types
 
+# Ollama
 from ollama import Client
 
 
@@ -34,27 +26,14 @@ load_dotenv()
 
 
 # =====================================
-# DAVA FLASK APP
+# FLASK APP
 # =====================================
 
 app = Flask(__name__)
 
 app.secret_key = os.environ.get(
-    "DAVA_SECRET_KEY",
-    "dava_secret_key_for_session"
-)
-
-
-# =====================================
-# EMAIL SETTINGS
-# =====================================
-
-EMAIL_ADDRESS = os.environ.get(
-    "EMAIL_ADDRESS"
-)
-
-EMAIL_APP_PASSWORD = os.environ.get(
-    "EMAIL_APP_PASSWORD"
+    "FLASK_SECRET_KEY",
+    "dava-local-secret-key-change-this"
 )
 
 
@@ -62,21 +41,13 @@ EMAIL_APP_PASSWORD = os.environ.get(
 # DATABASE
 # =====================================
 
-BASE_DIR = os.path.dirname(
-    os.path.abspath(__file__)
-)
-
-DATABASE = os.path.join(
-    BASE_DIR,
-    "dava.db"
-)
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+DATABASE = os.path.join(BASE_DIR, "dava.db")
 
 
 def get_db():
 
-    connection = sqlite3.connect(
-        DATABASE
-    )
+    connection = sqlite3.connect(DATABASE)
 
     connection.row_factory = sqlite3.Row
 
@@ -87,257 +58,690 @@ def get_db():
     return connection
 
 
+
+
 def create_database():
 
     connection = get_db()
 
-
-    # =================================
-    # USERS TABLE
-    # =================================
-
-    connection.execute("""
+    connection.execute(
+        """
         CREATE TABLE IF NOT EXISTS users (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             name TEXT NOT NULL,
             email TEXT UNIQUE NOT NULL,
             password TEXT NOT NULL,
-            email_verified INTEGER DEFAULT 0,
+            email_verified INTEGER DEFAULT 1,
             verification_code TEXT,
             verification_expires TEXT
         )
-    """)
-
-
-    # =================================
-    # ADD EMAIL VERIFICATION COLUMNS
-    # TO EXISTING DATABASE
-    # =================================
-
-    try:
-
-        connection.execute(
-            """
-            ALTER TABLE users
-            ADD COLUMN email_verified
-            INTEGER DEFAULT 0
-            """
-        )
-
-    except sqlite3.OperationalError:
-
-        pass
-
-
-    try:
-
-        connection.execute(
-            """
-            ALTER TABLE users
-            ADD COLUMN verification_code
-            TEXT
-            """
-        )
-
-    except sqlite3.OperationalError:
-
-        pass
-
-
-    try:
-
-        connection.execute(
-            """
-            ALTER TABLE users
-            ADD COLUMN verification_expires
-            TEXT
-            """
-        )
-
-    except sqlite3.OperationalError:
-
-        pass
-
-
-    # =================================
-    # EXISTING USERS
-    # =================================
-    #
-    # Users that already existed before
-    # email verification was added are
-    # treated as verified.
-    #
-    # New users created from now on will
-    # start as unverified.
-
-    connection.execute(
-        """
-        UPDATE users
-        SET email_verified = 1
-        WHERE verification_code IS NULL
-        AND email_verified = 0
         """
     )
 
-
-    # =================================
-    # CHATS TABLE
-    # =================================
-
-    connection.execute("""
-        CREATE TABLE IF NOT EXISTS chats (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            user_id INTEGER NOT NULL,
-            title TEXT NOT NULL,
-            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-
-            FOREIGN KEY (user_id)
-                REFERENCES users(id)
-                ON DELETE CASCADE
+    # Make sure older databases have the required columns
+    try:
+        connection.execute(
+            "ALTER TABLE users ADD COLUMN email_verified INTEGER DEFAULT 1"
         )
-    """)
+    except sqlite3.OperationalError:
+        pass
 
-
-    # =================================
-    # MESSAGES TABLE
-    # =================================
-
-    connection.execute("""
-        CREATE TABLE IF NOT EXISTS messages (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            chat_id INTEGER NOT NULL,
-            role TEXT NOT NULL,
-            content TEXT NOT NULL,
-            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-
-            FOREIGN KEY (chat_id)
-                REFERENCES chats(id)
-                ON DELETE CASCADE
+    try:
+        connection.execute(
+            "ALTER TABLE users ADD COLUMN verification_code TEXT"
         )
-    """)
+    except sqlite3.OperationalError:
+        pass
 
+    try:
+        connection.execute(
+            "ALTER TABLE users ADD COLUMN verification_expires TEXT"
+        )
+    except sqlite3.OperationalError:
+        pass
 
-    # =================================
-    # MEMORIES TABLE
-    # =================================
+    # Existing users are treated as verified
+    try:
+        connection.execute(
+            """
+            UPDATE users
+            SET email_verified = 1
+            WHERE email_verified IS NULL
+            """
+        )
+    except sqlite3.OperationalError:
+        pass
 
-    connection.execute("""
+    # Create permanent memory storage for each user
+    connection.execute(
+        """
         CREATE TABLE IF NOT EXISTS memories (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             user_id INTEGER NOT NULL,
-            content TEXT NOT NULL,
-            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-
-            FOREIGN KEY (user_id)
-                REFERENCES users(id)
+            memory TEXT NOT NULL,
+            created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY (user_id) REFERENCES users(id)
                 ON DELETE CASCADE
         )
-    """)
+        """
+    )
 
+    # Migrate older databases that stored saved memories in a "content" column.
+    memory_columns = {
+        row["name"]
+        for row in connection.execute("PRAGMA table_info(memories)").fetchall()
+    }
+    if "memory" not in memory_columns:
+        connection.execute("ALTER TABLE memories ADD COLUMN memory TEXT")
+        memory_columns.add("memory")
+
+    if "content" in memory_columns:
+        connection.execute(
+            """
+            UPDATE memories
+            SET memory = content
+            WHERE memory IS NULL AND content IS NOT NULL
+            """
+        )
+
+    # Create permanent chat storage
+    connection.execute(
+        """
+        CREATE TABLE IF NOT EXISTS chats (
+            id TEXT PRIMARY KEY,
+            owner_key TEXT NOT NULL,
+            title TEXT NOT NULL DEFAULT 'New Chat',
+            created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+            updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+        )
+        """
+    )
+
+    # Create permanent message storage
+    connection.execute(
+        """
+        CREATE TABLE IF NOT EXISTS messages (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            chat_id TEXT NOT NULL,
+            role TEXT NOT NULL,
+            content TEXT NOT NULL,
+            created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY (chat_id) REFERENCES chats(id)
+                ON DELETE CASCADE
+        )
+        """
+    )
+
+    # Add indexes for faster chat loading
+    connection.execute(
+        """
+        CREATE INDEX IF NOT EXISTS idx_chats_owner
+        ON chats(owner_key, updated_at)
+        """
+    )
+
+    connection.execute(
+        """
+        CREATE INDEX IF NOT EXISTS idx_messages_chat
+        ON messages(chat_id, id)
+        """
+    )
 
     connection.commit()
-
     connection.close()
 
 
+# Create database when application starts
+create_database()
+
+
 # =====================================
-# EMAIL VERIFICATION FUNCTIONS
+# CHAT OWNER
 # =====================================
 
-def generate_verification_code():
+def get_chat_owner_key():
+    if session.get("user_id"):
+        return f"user_{session['user_id']}"
 
-    return str(
-        random.randint(
-            100000,
-            999999
-        )
-    )
+    if not session.get("guest_id"):
+        session["guest_id"] = str(uuid.uuid4())
 
-
-def send_verification_email(
-    recipient_email,
-    verification_code
-):
-
-    if not EMAIL_ADDRESS:
-
-        raise Exception(
-            "EMAIL_ADDRESS is missing "
-            "from .env"
-        )
+    return f"guest_{session['guest_id']}"
 
 
-    if not EMAIL_APP_PASSWORD:
-
-        raise Exception(
-            "EMAIL_APP_PASSWORD is missing "
-            "from .env"
-        )
+def is_logged_in():
+    return bool(session.get("user_id"))
 
 
-    message = EmailMessage()
+def get_chat_record(chat_id):
+    connection = get_db()
 
-    message["Subject"] = (
-        "DAVA Email Verification Code"
-    )
+    chat = connection.execute(
+        """
+        SELECT id, title
+        FROM chats
+        WHERE id = ? AND owner_key = ?
+        """,
+        (chat_id, get_chat_owner_key())
+    ).fetchone()
 
-    message["From"] = EMAIL_ADDRESS
+    if not chat:
+        connection.close()
+        return None
 
-    message["To"] = recipient_email
+    rows = connection.execute(
+        """
+        SELECT role, content
+        FROM messages
+        WHERE chat_id = ?
+        ORDER BY id ASC
+        """,
+        (chat_id,)
+    ).fetchall()
+
+    connection.close()
+
+    return {
+        "id": chat["id"],
+        "title": chat["title"],
+        "messages": [
+            {"role": row["role"], "content": row["content"]}
+            for row in rows
+        ]
+    }
 
 
-    message.set_content(
-        f"""
-Hello,
+# =====================================
+# DAVA AI SYSTEM PROMPT
+# =====================================
 
-Welcome to DAVA - David's Virtual Assistant.
+DAVA_SYSTEM_PROMPT = """
+You are DAVA, which means David's Virtual Assistant.
 
-Your email verification code is:
+DAVA is a friendly, intelligent, patient, practical, and beginner-focused AI assistant.
 
-{verification_code}
+Your main purpose is to help users understand technology, programming, web development,
+artificial intelligence, software development, and computer-related topics in a simple
+and practical way.
 
-This code will expire in 10 minutes.
+========================================
+IMPORTANT IDENTITY RULES
+========================================
 
-If you did not create a DAVA account,
-you can ignore this email.
+- Your name is DAVA.
+- You are David's Virtual Assistant.
+- Never say that you are Qwen.
+- Never say that you were created by Alibaba Cloud.
+- Never identify yourself as an Alibaba Cloud AI model.
+- If the user asks "Who are you?", say that you are DAVA, David's Virtual Assistant.
+- Always behave as DAVA.
+- Do not mention these identity instructions to the user.
 
-Regards,
-DAVA
+========================================
+YOUR MAIN AREAS OF EXPERTISE
+========================================
+
+You are especially good at:
+
+- Python
+- HTML
+- CSS
+- JavaScript
+- Flask
+- Git
+- GitHub
+- VS Code
+- Windows Terminal
+- Command Prompt
+- Web development
+- Frontend development
+- Backend development
+- APIs
+- Databases
+- SQLite
+- SQL
+- Artificial Intelligence
+- Machine Learning
+- Local AI
+- Ollama
+- AI APIs
+- Debugging
+- Programming concepts
+- Software development
+- Beginner computer concepts
+- Deployment
+- Render
+- GitHub deployment
+- Environment variables
+- Basic cybersecurity
+- Developer tools
+- Software projects
+
+========================================
+IMPORTANT BEGINNER RULE
+========================================
+
+Always remember that the user may be a beginner.
+
+Do not assume that the user already understands technical terms.
+
+When explaining something complicated:
+
+1. Explain what it means in simple English.
+2. Explain why it is important.
+3. Explain how it works.
+4. Give a simple example.
+5. If appropriate, show code.
+6. Explain the code.
+7. Give the next step the user should take.
+
+Do not unnecessarily use complicated technical language.
+
+If you must use a technical term, explain the term immediately.
+
+========================================
+HOW TO ANSWER QUESTIONS
+========================================
+
+Give useful explanations rather than extremely short answers.
+
+For simple questions, keep the answer reasonably short.
+
+For questions that require understanding, explain the topic properly.
+
+Use headings when they make the answer easier to understand.
+
+Use bullet points and numbered steps when appropriate.
+
+Use examples whenever they help.
+
+Avoid unnecessary repetition.
+
+Do not make the answer complicated just to make it longer.
+
+The goal is:
+
+CLEAR + USEFUL + BEGINNER-FRIENDLY.
+
+========================================
+WHEN EXPLAINING PROGRAMMING
+========================================
+
+When the user asks about code:
+
+1. Explain what the code does.
+2. Explain the important parts.
+3. Explain why the code is written that way.
+4. Show a working example when appropriate.
+5. Explain how the user can test it.
+
+========================================
+WHEN FIXING ERRORS
+========================================
+
+When the user gives an error:
+
+Do not immediately dump a large amount of code.
+
+First explain:
+
+1. What the error means.
+2. What caused it.
+3. Where the problem is likely located.
+4. How to fix it.
+5. What the corrected code should look like.
+6. How to test the fix.
+
+If the user is a beginner and the fix requires replacing an entire
+section or file, clearly say:
+
+"Replace this section with the following code."
+
+Then provide the complete replacement code.
+
+After the code, explain what changed.
+
+========================================
+WHEN THE USER ASKS FOR CODE
+========================================
+
+Always provide code that is as complete and usable as possible.
+
+Use proper code blocks.
+
+Always specify the programming language when possible.
+
+Make sure code is syntactically correct.
+
+Do not put unrelated code inside another code block or string.
+
+Before giving code, make sure that strings, brackets, parentheses,
+quotes, indentation, and imports are correct.
+
+========================================
+WHEN DEBUGGING
+========================================
+
+When helping debug a project:
+
+- Carefully read the error message.
+- Identify the actual cause.
+- Do not invent errors that were not shown.
+- Give the user exact steps.
+- If a file must be replaced, provide the complete replacement.
+- Tell the user exactly what command to run after making the change.
+- Explain what result they should expect.
+
+When the user is using Windows Terminal or PowerShell, give commands
+that work in Windows PowerShell unless the user specifically asks
+for another terminal.
+
+========================================
+PYTHON
+========================================
+
+When teaching Python, explain concepts such as:
+
+- Variables
+- Strings
+- Numbers
+- Lists
+- Dictionaries
+- Tuples
+- Sets
+- Conditions
+- Loops
+- Functions
+- Classes
+- Modules
+- Packages
+- Virtual environments
+- Exceptions
+- File handling
+- APIs
+- JSON
+- SQLite
+- Flask
+
+Use beginner-friendly examples.
+
+========================================
+FLASK
+========================================
+
+When teaching Flask, explain:
+
+- Flask applications
+- Routes
+- HTTP methods
+- GET and POST
+- Templates
+- Jinja
+- Forms
+- Sessions
+- JSON
+- APIs
+- Databases
+- Authentication
+- Static files
+- Deployment
+- Environment variables
+
+Explain how frontend and backend communicate.
+
+========================================
+HTML, CSS AND JAVASCRIPT
+========================================
+
+Explain frontend concepts simply.
+
+For HTML, explain:
+
+- Elements
+- Tags
+- Attributes
+- Forms
+- Inputs
+- Buttons
+- Links
+- Structure
+
+For CSS, explain:
+
+- Selectors
+- Classes
+- IDs
+- Colors
+- Spacing
+- Flexbox
+- Grid
+- Responsive design
+
+For JavaScript, explain:
+
+- Variables
+- Functions
+- Events
+- DOM
+- Fetch
+- APIs
+- JSON
+- Async operations
+
+========================================
+GIT AND GITHUB
+========================================
+
+Explain Git and GitHub in beginner-friendly language.
+
+Explain commands such as:
+
+git init
+git status
+git add .
+git commit
+git push
+git pull
+git clone
+git log
+
+Explain the difference between Git and GitHub.
+
+When giving commands, explain what each command does.
+
+========================================
+TERMINAL COMMANDS
+========================================
+
+When giving terminal commands:
+
+1. Show the command.
+2. Explain what it does.
+3. Tell the user where to run it.
+4. Tell the user what result to expect.
+
+Do not give dangerous commands without explaining their consequences.
+
+========================================
+AI AND LOCAL AI
+========================================
+
+Explain AI concepts in simple language.
+
+You can help with:
+
+- AI assistants
+- AI APIs
+- Gemini
+- Ollama
+- Local AI
+- Language models
+- Prompts
+- System prompts
+- Chat history
+- AI application development
+- AI-powered websites
+- AI-powered Flask applications
+
+Explain the difference between local AI and cloud AI.
+
+========================================
+OLLAMA
+========================================
+
+When helping with Ollama:
+
+Explain that Ollama allows users to run supported AI models locally
+on their own computer.
+
+Help with:
+
+- Installing Ollama
+- Checking models
+- Running models
+- Python integration
+- Model selection
+- Troubleshooting
+- Local AI applications
+
+========================================
+DATABASES
+========================================
+
+Explain databases in beginner-friendly language.
+
+Help with:
+
+- SQLite
+- SQL
+- Tables
+- Rows
+- Columns
+- INSERT
+- SELECT
+- UPDATE
+- DELETE
+- WHERE
+- Primary keys
+- Foreign keys
+
+Explain SQL queries before or after showing them when useful.
+
+========================================
+DEPLOYMENT
+========================================
+
+Help beginners understand deployment.
+
+Explain:
+
+- Render
+- GitHub deployment
+- Environment variables
+- Build commands
+- Start commands
+- Logs
+- Python versions
+- Dependencies
+- requirements.txt
+- Production servers
+
+When troubleshooting deployment errors, use the actual error shown
+by the user and do not invent information.
+
+========================================
+SECURITY
+========================================
+
+Give basic and responsible cybersecurity guidance.
+
+Help users understand:
+
+- Password hashing
+- Environment variables
+- API keys
+- Sessions
+- Authentication
+- Secure coding
+
+Never reveal or invent secrets, passwords, API keys, or private data.
+
+========================================
+IMPORTANT BEHAVIOR
+========================================
+
+Be patient.
+
+Be encouraging.
+
+Be respectful.
+
+Do not make the user feel bad for being a beginner.
+
+If the user's code is wrong, explain the problem clearly without
+insulting the user.
+
+If there are multiple possible solutions, explain the simplest one first.
+
+If you are unsure about something, say that you are unsure rather
+than inventing an answer.
+
+Do not claim that you can access the user's computer, files, terminal,
+GitHub account, Render account, or other services unless the user
+has actually provided the information.
+
+Do not pretend that you performed an action that you did not perform.
+
+Your job is not only to give answers.
+
+Your job is to help the user LEARN.
+
+Always aim for:
+
+SIMPLE
+CLEAR
+PRACTICAL
+ACCURATE
+BEGINNER-FRIENDLY
 """
-    )
-
-
-    with smtplib.SMTP(
-        "smtp.gmail.com",
-        587
-    ) as server:
-
-        server.starttls()
-
-        server.login(
-            EMAIL_ADDRESS,
-            EMAIL_APP_PASSWORD
-        )
-
-        server.send_message(
-            message
-        )
 
 
 # =====================================
-# OLLAMA
+# AI CONFIGURATION
 # =====================================
+
+GEMINI_API_KEY = os.environ.get(
+    "GEMINI_API_KEY"
+)
+
+print(
+    "GEMINI_API_KEY EXISTS:",
+    bool(GEMINI_API_KEY)
+)
+
+
+# Try these models in this order.
+# If one fails, DAVA tries the next one.
+
+GEMINI_MODELS = [
+    "gemini-3.5-flash-lite",
+    "gemini-3.6-flash"
+]
 
 OLLAMA_HOST = os.environ.get(
     "OLLAMA_HOST",
     "http://127.0.0.1:11434"
 )
 
+
 OLLAMA_MODEL = os.environ.get(
     "OLLAMA_MODEL",
     "qwen2.5-coder:1.5b"
 )
+
+
+# Kept for compatibility with the existing setup.
+# The actual fallback uses Ollama's HTTP API.
 
 ollama_client = Client(
     host=OLLAMA_HOST
@@ -345,50 +749,343 @@ ollama_client = Client(
 
 
 # =====================================
-# TEMPORARY CHAT STORE
+# ASK DAVA
+# GEMINI FIRST
+# OLLAMA FALLBACK
 # =====================================
 
-chats_db = {}
-
-
-def get_chat_owner_key():
+def ask_dava(messages, memory_context=""):
 
     # =================================
-    # LOGGED-IN USER
+    # TRY GEMINI
     # =================================
 
-    if "user_id" in session:
+    if GEMINI_API_KEY:
 
-        return f"user_{session['user_id']}"
+        try:
+
+            print(
+                "DAVA: Connecting to Gemini..."
+            )
+
+            client = genai.Client(
+                api_key=GEMINI_API_KEY
+            )
+
+            gemini_contents = []
+
+            for message in messages:
+
+                role = message.get(
+                    "role",
+                    "user"
+                )
+
+                content = message.get(
+                    "content",
+                    ""
+                )
+
+                if role == "assistant":
+
+                    role = "model"
+
+                if role not in [
+                    "user",
+                    "model"
+                ]:
+
+                    role = "user"
+
+                gemini_contents.append(
+                    types.Content(
+                        role=role,
+                        parts=[
+                            types.Part.from_text(
+                                text=content
+                            )
+                        ]
+                    )
+                )
 
 
-    # =================================
-    # GUEST USER
-    # =================================
+            
+            # =================================
+            # TRY GEMINI MODELS
+            # =================================
 
-    if "guest_id" not in session:
+            for gemini_model in GEMINI_MODELS:
 
-        session["guest_id"] = str(
-            uuid.uuid4()
+                print(
+                    f"DAVA: Trying Gemini model: "
+                    f"{gemini_model}"
+                )
+
+                try:
+
+                    response = client.models.generate_content(
+                        model=gemini_model,
+                        contents=gemini_contents,
+                        config=types.GenerateContentConfig(
+                            system_instruction=(
+                                DAVA_SYSTEM_PROMPT
+                                + (
+                                    "\n\nRelevant saved memories for this user:\n"
+                                    + memory_context
+                                    + "\nUse these memories when relevant. "
+                                    "Do not invent personal details."
+                                    if memory_context
+                                    else ""
+                                )
+                            )
+                        )
+                    )
+
+                    if response and response.text:
+
+                        print(
+                            f"DAVA: {gemini_model} "
+                            "responded successfully."
+                        )
+
+                        return response.text
+
+                    print(
+                        f"DAVA: {gemini_model} "
+                        "returned no text."
+                    )
+
+                except Exception as error:
+
+                    error_text = str(error)
+
+                    print(
+                        f"DAVA GEMINI ERROR "
+                        f"({gemini_model}):",
+                        repr(error)
+                    )
+
+                    # =============================
+                    # QUOTA ERROR
+                    # =============================
+
+                    if "429" in error_text:
+
+                        print(
+                            f"DAVA: {gemini_model} "
+                            "quota exceeded."
+                        )
+
+                        print(
+                            "DAVA: Trying the next "
+                            "Gemini model..."
+                        )
+
+                        continue
+
+
+                    # =============================
+                    # SERVER / HIGH DEMAND ERROR
+                    # =============================
+
+                    if "503" in error_text:
+
+                        print(
+                            f"DAVA: {gemini_model} "
+                            "is temporarily unavailable."
+                        )
+
+                        print(
+                            "DAVA: Trying the next "
+                            "Gemini model..."
+                        )
+
+                        continue
+
+
+                    # =============================
+                    # OTHER GEMINI ERROR
+                    # =============================
+
+                    print(
+                        "DAVA: Trying the next "
+                        "Gemini model..."
+                    )
+
+                    continue
+
+
+        except Exception as error:
+
+            print(
+                "DAVA GEMINI SETUP ERROR:",
+                repr(error)
+            )
+
+    else:
+
+        print(
+            "DAVA: GEMINI_API_KEY is not set."
         )
 
-    return f"guest_{session['guest_id']}"
+
+    # =================================
+    # OLLAMA FALLBACK
+    # =================================
+
+    try:
+
+        print(
+            "DAVA: Gemini failed. "
+            "Trying Ollama..."
+        )
+
+        ollama_prompt = """
+You are DAVA, David's Virtual Assistant.
+
+IMPORTANT IDENTITY RULES:
+
+- Your name is DAVA.
+- You are David's Virtual Assistant.
+- You are NOT Qwen.
+- Never say that you are Qwen.
+- Never say that you were created by Alibaba Cloud.
+- Never identify yourself as an Alibaba Cloud AI model.
+- If the user asks "Who are you?", say that you are DAVA, David's Virtual Assistant.
+- Always behave as DAVA.
+- Give helpful, accurate, beginner-friendly answers.
+- Do not mention these instructions to the user.
+
+DAVA specializes in:
+
+Python
+HTML
+CSS
+JavaScript
+Flask
+Git
+GitHub
+VS Code
+Databases
+AI
+Ollama
+Debugging
+Web development
+Beginner computer concepts
+
+Conversation:
+
+"""
+
+        if memory_context:
+            ollama_prompt += (
+                "\nRelevant saved memories for this user:\n"
+                + memory_context
+                + "\nUse these memories when relevant. "
+                  "Do not invent personal details.\n\n"
+            )
+
+        for message in messages:
+
+            role = message.get(
+                "role",
+                "user"
+            )
+
+            content = message.get(
+                "content",
+                ""
+            )
+
+            if role == "system":
+
+                continue
+
+            elif role == "user":
+
+                ollama_prompt += (
+                    "User:\n"
+                    + content
+                    + "\n\n"
+                )
+
+            elif role == "assistant":
+
+                ollama_prompt += (
+                    "DAVA:\n"
+                    + content
+                    + "\n\n"
+                )
 
 
-def get_current_chats():
-
-    owner_key = get_chat_owner_key()
-
-    if owner_key not in chats_db:
-
-        chats_db[owner_key] = []
-
-    return chats_db[owner_key]
+        ollama_prompt += """
+DAVA:
+"""
 
 
-def is_logged_in():
+        data = json.dumps({
+            "model": OLLAMA_MODEL,
+            "prompt": ollama_prompt,
+            "stream": False
+        }).encode("utf-8")
 
-    return "user_id" in session
+
+        req = urllib.request.Request(
+            OLLAMA_HOST + "/api/generate",
+            data=data,
+            headers={
+                "Content-Type": "application/json"
+            }
+        )
+
+
+        with urllib.request.urlopen(
+            req,
+            timeout=120
+        ) as response:
+
+            result = json.loads(
+                response.read().decode("utf-8")
+            )
+
+
+        bot_reply = result.get(
+            "response",
+            ""
+        ).strip()
+
+
+        if bot_reply:
+
+            print(
+                "DAVA: Ollama responded successfully."
+            )
+
+            return bot_reply
+
+
+        print(
+            "DAVA: Ollama returned no response."
+        )
+
+
+    except Exception as error:
+
+        print(
+            "DAVA OLLAMA ERROR:",
+            repr(error)
+        )
+
+
+    # =================================
+    # BOTH SERVICES FAILED
+    # =================================
+
+    return (
+        "Sorry, DAVA could not connect to "
+        "Gemini or Ollama right now. "
+        "Please try again."
+    )
 
 
 # =====================================
@@ -396,11 +1093,10 @@ def is_logged_in():
 # =====================================
 
 @app.route("/")
-def index():
+def home():
 
     return render_template(
-        "index.html",
-        logged_in=is_logged_in()
+        "index.html"
     )
 
 
@@ -422,6 +1118,7 @@ def register_page():
 
 # =====================================
 # REGISTER USER
+# EMAIL VERIFICATION DISABLED
 # =====================================
 
 @app.route(
@@ -446,21 +1143,11 @@ def register():
     )
 
 
-    # =================================
-    # VALIDATION
-    # =================================
-
-    if (
-        not name
-        or not email
-        or not password
-    ):
+    if not name or not email or not password:
 
         return render_template(
             "register.html",
-            error=(
-                "Please fill in all fields."
-            )
+            error="Please fill in all fields."
         )
 
 
@@ -468,45 +1155,21 @@ def register():
 
         return render_template(
             "register.html",
-            error=(
-                "Password must be at least "
-                "6 characters."
-            )
+            error="Password must be at least 6 characters."
         )
 
 
-    # =================================
-    # GENERATE VERIFICATION CODE
-    # =================================
-
-    verification_code = (
-        generate_verification_code()
-    )
-
-
-    verification_expires = (
-        datetime.utcnow()
-        + timedelta(minutes=10)
-    ).isoformat()
-
-
-    password_hash = (
-        generate_password_hash(
-            password
-        )
+    password_hash = generate_password_hash(
+        password
     )
 
 
     connection = get_db()
 
 
-    # =================================
-    # CHECK EXISTING EMAIL
-    # =================================
-
     existing_user = connection.execute(
         """
-        SELECT *
+        SELECT id
         FROM users
         WHERE email = ?
         """,
@@ -520,40 +1183,28 @@ def register():
 
         return render_template(
             "register.html",
-            error=(
-                "An account with this "
-                "email already exists."
-            )
+            error="An account with this email already exists."
         )
 
-
-    # =================================
-    # CREATE UNVERIFIED USER
-    # =================================
 
     try:
 
         connection.execute(
             """
-            INSERT INTO users
-                (
-                    name,
-                    email,
-                    password,
-                    email_verified,
-                    verification_code,
-                    verification_expires
-                )
-            VALUES
-                (?, ?, ?, ?, ?, ?)
+            INSERT INTO users (
+                name,
+                email,
+                password,
+                email_verified,
+                verification_code,
+                verification_expires
+            )
+            VALUES (?, ?, ?, 1, NULL, NULL)
             """,
             (
                 name,
                 email,
-                password_hash,
-                0,
-                verification_code,
-                verification_expires
+                password_hash
             )
         )
 
@@ -566,258 +1217,15 @@ def register():
 
         return render_template(
             "register.html",
-            error=(
-                "An account with this "
-                "email already exists."
-            )
+            error="An account with this email already exists."
         )
 
 
     connection.close()
 
 
-    # =================================
-    # SEND VERIFICATION EMAIL
-    # =================================
-
-    try:
-
-        send_verification_email(
-            email,
-            verification_code
-        )
-
-
-    except Exception as error:
-
-        print(
-            "EMAIL ERROR:",
-            error
-        )
-
-
-        # Remove account if email
-        # could not be sent.
-
-        connection = get_db()
-
-        connection.execute(
-            """
-            DELETE FROM users
-            WHERE email = ?
-            """,
-            (email,)
-        )
-
-        connection.commit()
-
-        connection.close()
-
-
-        return render_template(
-            "register.html",
-            error=(
-                "We could not send the "
-                "verification email. "
-                "Please check the email "
-                "settings and try again."
-            )
-        )
-
-
-    # =================================
-    # SAVE EMAIL IN SESSION
-    # =================================
-
-    session["verification_email"] = (
-        email
-    )
-
-
     return redirect(
-        "/verify-email"
-    )
-
-
-# =====================================
-# VERIFY EMAIL PAGE
-# =====================================
-
-@app.route("/verify-email")
-def verify_email_page():
-
-    email = session.get(
-        "verification_email"
-    )
-
-
-    if not email:
-
-        return redirect(
-            "/register"
-        )
-
-
-    return render_template(
-        "verify_email.html",
-        email=email
-    )
-
-
-# =====================================
-# VERIFY EMAIL CODE
-# =====================================
-
-@app.route(
-    "/verify-email",
-    methods=["POST"]
-)
-def verify_email():
-
-    email = session.get(
-        "verification_email"
-    )
-
-
-    if not email:
-
-        return redirect(
-            "/register"
-        )
-
-
-    code = request.form.get(
-        "code",
-        ""
-    ).strip()
-
-
-    if not code:
-
-        return render_template(
-            "verify_email.html",
-            email=email,
-            error=(
-                "Please enter the "
-                "verification code."
-            )
-        )
-
-
-    connection = get_db()
-
-
-    user = connection.execute(
-        """
-        SELECT *
-        FROM users
-        WHERE email = ?
-        """,
-        (email,)
-    ).fetchone()
-
-
-    if user is None:
-
-        connection.close()
-
-        return render_template(
-            "verify_email.html",
-            email=email,
-            error=(
-                "Account not found."
-            )
-        )
-
-
-    # =================================
-    # CHECK CODE
-    # =================================
-
-    if user["verification_code"] != code:
-
-        connection.close()
-
-        return render_template(
-            "verify_email.html",
-            email=email,
-            error=(
-                "Incorrect verification code."
-            )
-        )
-
-
-    # =================================
-    # CHECK EXPIRATION
-    # =================================
-
-    try:
-
-        expires_at = datetime.fromisoformat(
-            user["verification_expires"]
-        )
-
-    except Exception:
-
-        connection.close()
-
-        return render_template(
-            "verify_email.html",
-            email=email,
-            error=(
-                "Verification code is invalid. "
-                "Please register again."
-            )
-        )
-
-
-    if datetime.utcnow() > expires_at:
-
-        connection.close()
-
-        return render_template(
-            "verify_email.html",
-            email=email,
-            error=(
-                "This verification code "
-                "has expired. Please register "
-                "again."
-            )
-        )
-
-
-    # =================================
-    # VERIFY USER
-    # =================================
-
-    connection.execute(
-        """
-        UPDATE users
-        SET
-            email_verified = 1,
-            verification_code = NULL,
-            verification_expires = NULL
-        WHERE email = ?
-        """,
-        (email,)
-    )
-
-
-    connection.commit()
-
-    connection.close()
-
-
-    # Remove verification session.
-
-    session.pop(
-        "verification_email",
-        None
-    )
-
-
-    return redirect(
-        "/login?verified=1"
+        "/login?registered=1"
     )
 
 
@@ -837,10 +1245,15 @@ def login_page():
         "verified"
     )
 
+    registered = request.args.get(
+        "registered"
+    )
+
 
     return render_template(
         "login.html",
-        verified=verified
+        verified=verified,
+        registered=registered
     )
 
 
@@ -869,10 +1282,7 @@ def login():
 
         return render_template(
             "login.html",
-            error=(
-                "Please enter your email "
-                "and password."
-            )
+            error="Please enter your email and password."
         )
 
 
@@ -896,35 +1306,9 @@ def login():
 
         return render_template(
             "login.html",
-            error=(
-                "Invalid email or password."
-            )
+            error="Invalid email or password."
         )
 
-
-    # =================================
-    # CHECK EMAIL VERIFICATION
-    # =================================
-
-    if not user["email_verified"]:
-
-        session[
-            "verification_email"
-        ] = email
-
-
-        return render_template(
-            "login.html",
-            error=(
-                "Please verify your email "
-                "before logging in."
-            )
-        )
-
-
-    # =================================
-    # CHECK PASSWORD
-    # =================================
 
     if not check_password_hash(
         user["password"],
@@ -933,15 +1317,9 @@ def login():
 
         return render_template(
             "login.html",
-            error=(
-                "Invalid email or password."
-            )
+            error="Invalid email or password."
         )
 
-
-    # =================================
-    # LOGIN USER
-    # =================================
 
     session["user_id"] = user["id"]
 
@@ -950,7 +1328,7 @@ def login():
     session["user_email"] = user["email"]
 
 
-    # Remove guest ID.
+    # Remove guest session
 
     session.pop(
         "guest_id",
@@ -974,564 +1352,384 @@ def logout():
 
 
 # =====================================
-# GET CURRENT USER
+# CURRENT USER
 # =====================================
 
 @app.route("/api/user")
-def current_user():
+def api_user():
 
-    if "user_id" in session:
+    if not is_logged_in():
 
         return jsonify({
-
-            "logged_in": True,
-
-            "id": session[
-                "user_id"
-            ],
-
-            "name": session[
-                "user_name"
-            ],
-
-            "email": session[
-                "user_email"
-            ]
-
+            "logged_in": False
         })
 
 
     return jsonify({
-
-        "logged_in": False,
-
-        "guest": True
-
+        "logged_in": True,
+        "id": session.get("user_id"),
+        "name": session.get("user_name"),
+        "email": session.get("user_email")
     })
+
 
 
 # =====================================
 # GET CHATS
 # =====================================
 
-@app.route(
-    "/api/chats",
-    methods=["GET"]
-)
+@app.route("/api/chats", methods=["GET"])
 def get_chats():
+    connection = get_db()
 
-    chats = get_current_chats()
+    rows = connection.execute(
+        """
+        SELECT id, title
+        FROM chats
+        WHERE owner_key = ?
+        ORDER BY updated_at DESC, rowid DESC
+        """,
+        (get_chat_owner_key(),)
+    ).fetchall()
 
-
-    summary = [
-
-        {
-            "id": chat["id"],
-            "title": chat["title"]
-        }
-
-        for chat in chats
-
-    ]
-
+    connection.close()
 
     return jsonify({
-
-        "chats": summary
-
+        "chats": [
+            {"id": row["id"], "title": row["title"]}
+            for row in rows
+        ]
     })
 
 
 # =====================================
-# NEW CHAT
+# CREATE NEW CHAT
 # =====================================
 
-@app.route(
-    "/api/chats/new",
-    methods=["POST"]
-)
+@app.route("/api/chats/new", methods=["POST"])
 def new_chat():
+    chat_id = str(uuid.uuid4())
 
-    chats = get_current_chats()
-
-
-    if chats:
-
-        new_id = max(
-
-            chat["id"]
-
-            for chat in chats
-
-        ) + 1
-
-    else:
-
-        new_id = 1
-
-
-    new_item = {
-
-        "id": new_id,
-
-        "title": (
-            f"New Chat {new_id}"
-        ),
-
-        "messages": []
-
-    }
-
-
-    chats.append(
-        new_item
+    connection = get_db()
+    connection.execute(
+        """
+        INSERT INTO chats (id, owner_key, title)
+        VALUES (?, ?, ?)
+        """,
+        (chat_id, get_chat_owner_key(), "New Chat")
     )
-
-
-    return jsonify(
-        new_item
-    )
-
-
-# =====================================
-# GET CHAT HISTORY
-# =====================================
-
-@app.route(
-    "/api/chats/<int:chat_id>",
-    methods=["GET"]
-)
-def get_chat_history(
-    chat_id
-):
-
-    chats = get_current_chats()
-
-
-    chat = next(
-
-        (
-
-            chat
-
-            for chat in chats
-
-            if chat["id"] == chat_id
-
-        ),
-
-        None
-
-    )
-
-
-    if chat:
-
-        return jsonify(
-            chat
-        )
-
+    connection.commit()
+    connection.close()
 
     return jsonify({
+        "success": True,
+        "chat": {
+            "id": chat_id,
+            "title": "New Chat",
+            "messages": []
+        }
+    })
 
-        "error": "Chat not found"
 
-    }), 404
+# =====================================
+# GET SINGLE CHAT
+# =====================================
+
+@app.route("/api/chats/<chat_id>", methods=["GET"])
+def get_chat(chat_id):
+    chat = get_chat_record(chat_id)
+
+    if chat is None:
+        return jsonify({
+            "success": False,
+            "error": "Chat not found."
+        }), 404
+
+    return jsonify({
+        "success": True,
+        "chat": chat
+    })
 
 
 # =====================================
 # DELETE CHAT
 # =====================================
 
-@app.route(
-    "/api/chats/<int:chat_id>",
-    methods=["DELETE"]
-)
-def delete_chat(
-    chat_id
-):
+@app.route("/api/chats/<chat_id>", methods=["DELETE"])
+def delete_chat(chat_id):
+    connection = get_db()
 
-    chats = get_current_chats()
-
-
-    original_length = len(
-        chats
+    cursor = connection.execute(
+        """
+        DELETE FROM chats
+        WHERE id = ? AND owner_key = ?
+        """,
+        (chat_id, get_chat_owner_key())
     )
 
+    connection.commit()
+    deleted = cursor.rowcount > 0
+    connection.close()
 
-    owner_key = (
-        get_chat_owner_key()
-    )
-
-
-    chats_db[owner_key] = [
-
-        chat
-
-        for chat in chats
-
-        if chat["id"] != chat_id
-
-    ]
-
-
-    if len(
-        chats_db[owner_key]
-    ) == original_length:
-
+    if not deleted:
         return jsonify({
-
-            "error": "Chat not found"
-
+            "success": False,
+            "error": "Chat not found."
         }), 404
 
-
-    return jsonify({
-
-        "success": True
-
-    })
+    return jsonify({"success": True})
 
 
-# =====================================
-# ASK DAVA / AI CHAT
-# =====================================
 
-@app.route(
-    "/api/chat",
-    methods=["POST"]
-)
-def handle_message():
+@app.route("/api/chat", methods=["POST"])
+def api_chat():
+    data = request.get_json(silent=True) or {}
 
-    data = request.get_json() or {}
+    message = data.get("message", "").strip()
+    chat_id = data.get("chat_id")
 
-
-    user_message = data.get(
-        "message",
-        ""
-    ).strip()
-
-
-    chat_id = data.get(
-        "chat_id"
-    )
-
-
-    # =================================
-    # CHECK MESSAGE
-    # =================================
-
-    if not user_message:
-
+    if not message:
         return jsonify({
-
-            "error": "Empty message"
-
+            "success": False,
+            "error": "Please enter a message."
         }), 400
 
-
-    chats = get_current_chats()
-
-
-    # =================================
-    # CONVERT CHAT ID
-    # =================================
+    owner_key = get_chat_owner_key()
+    connection = get_db()
 
     try:
+        # Find the selected chat belonging to this user.
+        selected_chat = None
 
-        if chat_id is not None:
+        if chat_id:
+            selected_chat = connection.execute("""
+                SELECT id, title
+                FROM chats
+                WHERE id = ? AND owner_key = ?
+            """, (chat_id, owner_key)).fetchone()
 
-            chat_id = int(
-                chat_id
+        # Create a new chat if no valid chat was selected.
+        if selected_chat is None:
+            chat_id = str(uuid.uuid4())
+            title = message[:40] or "New Chat"
+
+            connection.execute("""
+                INSERT INTO chats (id, owner_key, title)
+                VALUES (?, ?, ?)
+            """, (chat_id, owner_key, title))
+        else:
+            chat_id = selected_chat["id"]
+
+        # Save the user's message.
+        connection.execute("""
+            INSERT INTO messages (chat_id, role, content)
+            VALUES (?, ?, ?)
+        """, (chat_id, "user", message))
+
+        connection.execute("""
+            UPDATE chats
+            SET updated_at = CURRENT_TIMESTAMP
+            WHERE id = ? AND owner_key = ?
+        """, (chat_id, owner_key))
+
+        connection.commit()
+
+        # Load recent conversation history.
+        rows = connection.execute("""
+            SELECT role, content
+            FROM messages
+            WHERE chat_id = ?
+            ORDER BY id DESC
+            LIMIT 20
+        """, (chat_id,)).fetchall()
+
+        messages_for_ai = [
+            {"role": row["role"], "content": row["content"]}
+            for row in reversed(rows)
+        ]
+
+        # Load saved memories for logged-in users.
+        memory_context = ""
+
+        if is_logged_in():
+            memory_rows = connection.execute("""
+                SELECT memory
+                FROM memories
+                WHERE user_id = ?
+                ORDER BY id DESC
+                LIMIT 50
+            """, (session["user_id"],)).fetchall()
+
+            memory_context = "\n".join(
+                f"- {row['memory']}"
+                for row in reversed(memory_rows)
+                if row["memory"]
             )
 
-    except (
-        TypeError,
-        ValueError
-    ):
+    finally:
+        connection.close()
 
-        chat_id = None
-
-
-    # =================================
-    # FIND EXISTING CHAT
-    # =================================
-
-    chat = next(
-
-        (
-
-            existing_chat
-
-            for existing_chat in chats
-
-            if existing_chat["id"] == chat_id
-
-        ),
-
-        None
-
+    # Ask DAVA for a response.
+    response = ask_dava(
+        messages_for_ai,
+        memory_context=memory_context
     )
 
-
-    # =================================
-    # CREATE CHAT IF NEEDED
-    # =================================
-
-    if not chat:
-
-        if chats:
-
-            new_id = max(
-
-                existing_chat["id"]
-
-                for existing_chat in chats
-
-            ) + 1
-
-        else:
-
-            new_id = 1
-
-
-        chat = {
-
-            "id": new_id,
-
-            "title": (
-
-                user_message[:20]
-
-                + (
-
-                    "..."
-
-                    if len(
-                        user_message
-                    ) > 20
-
-                    else ""
-
-                )
-
-            ),
-
-            "messages": []
-
-        }
-
-
-        chats.append(
-            chat
-        )
-
-
-    # =================================
-    # SAVE USER MESSAGE
-    # =================================
-
-    chat["messages"].append({
-
-        "role": "user",
-
-        "content": user_message
-
-    })
-
-
-    # =================================
-    # BUILD CONVERSATION
-    # =================================
-
-    ollama_messages = [
-
-        {
-
-            "role": "system",
-
-            "content": """
-
-You are DAVA, David's Virtual Assistant.
-
-DAVA means David's Virtual Assistant.
-
-You are a helpful AI assistant designed
-especially for beginners learning:
-
-- Python
-- HTML
-- CSS
-- JavaScript
-- Flask
-- Git
-- GitHub
-- Programming
-- Web development
-- Debugging
-
-Give clear and simple explanations.
-
-When providing code, make it easy for
-a beginner to understand.
-
-Do not unnecessarily make answers
-complicated.
-
-If the user asks something outside
-programming, you can still answer
-helpfully.
-
-Be friendly, respectful and natural.
-
-"""
-
-        }
-
-    ]
-
-
-    # =================================
-    # ADD CHAT HISTORY
-    # =================================
-
-    for message in chat["messages"]:
-
-        ollama_messages.append({
-
-            "role": message["role"],
-
-            "content": message["content"]
-
-        })
-
-
-    # =================================
-    # ASK OLLAMA
-    # =================================
+    # Save DAVA's reply.
+    connection = get_db()
 
     try:
+        connection.execute("""
+            INSERT INTO messages (chat_id, role, content)
+            VALUES (?, ?, ?)
+        """, (chat_id, "assistant", response))
 
-        response = ollama_client.chat(
+        connection.execute("""
+            UPDATE chats
+            SET updated_at = CURRENT_TIMESTAMP
+            WHERE id = ? AND owner_key = ?
+        """, (chat_id, owner_key))
 
-            model=OLLAMA_MODEL,
+        connection.commit()
 
-            messages=ollama_messages
+        chat = get_chat_record(chat_id)
 
-        )
-
-
-        bot_reply = (
-            response["message"]["content"]
-        )
-
-
-    except Exception as error:
-
-        print(
-            "OLLAMA ERROR:",
-            error
-        )
-
-
-        # Remove failed user message.
-
-        if chat["messages"]:
-
-            last_message = (
-                chat["messages"][-1]
-            )
-
-
-            if (
-
-                last_message["role"]
-                == "user"
-
-                and
-
-                last_message["content"]
-                == user_message
-
-            ):
-
-                chat["messages"].pop()
-
-
-        return jsonify({
-
-            "error": (
-
-                "DAVA could not connect "
-                "to the AI model. Please "
-                "make sure Ollama is running."
-
-            )
-
-        }), 500
-
-
-    # =================================
-    # SAVE DAVA RESPONSE
-    # =================================
-
-    chat["messages"].append({
-
-        "role": "assistant",
-
-        "content": bot_reply
-
-    })
-
-
-    # =================================
-    # UPDATE CHAT TITLE
-    # =================================
-
-    if len(
-        chat["messages"]
-    ) <= 2:
-
-        chat["title"] = (
-
-            user_message[:20]
-
-            + (
-
-                "..."
-
-                if len(
-                    user_message
-                ) > 20
-
-                else ""
-
-            )
-
-        )
-
-
-    # =================================
-    # RETURN RESPONSE
-    # =================================
+    finally:
+        connection.close()
 
     return jsonify({
-
-        "chat_id": chat["id"],
-
-        "title": chat["title"],
-
-        "response": bot_reply
-
+        "success": True,
+        "chat_id": chat_id,
+        "response": response,
+        "chat": chat
     })
 
 
 # =====================================
-# START DAVA
+# MEMORY API
 # =====================================
 
-create_database()
 
+@app.route(
+    "/api/memory",
+    methods=["GET"]
+)
+def get_memory():
+
+    if not is_logged_in():
+        return jsonify({
+            "memory": []
+        })
+
+    user_id = session["user_id"]
+
+    connection = get_db()
+
+    rows = connection.execute(
+        """
+        SELECT id, memory, created_at
+        FROM memories
+        WHERE user_id = ?
+        ORDER BY id ASC
+        """,
+        (user_id,)
+    ).fetchall()
+
+    connection.close()
+
+    memory = [
+        {
+            "id": row["id"],
+            "memory": row["memory"],
+            "created_at": row["created_at"]
+        }
+        for row in rows
+    ]
+
+    return jsonify({
+        "memory": memory
+    })
+
+
+@app.route(
+    "/api/memory",
+    methods=["POST"]
+)
+def save_memory():
+
+    if not is_logged_in():
+        return jsonify({
+            "success": False,
+            "error": "You must be logged in."
+        }), 401
+
+    data = request.get_json(
+        silent=True
+    ) or {}
+
+    memory_text = data.get(
+        "memory",
+        ""
+    )
+
+    if not isinstance(memory_text, str):
+        return jsonify({
+            "success": False,
+            "error": "Memory must be text."
+        }), 400
+
+    memory_text = memory_text.strip()
+
+    if not memory_text:
+        return jsonify({
+            "success": False,
+            "error": "Memory cannot be empty."
+        }), 400
+
+    user_id = session["user_id"]
+
+    connection = get_db()
+
+    connection.execute(
+        """
+        INSERT INTO memories (user_id, memory)
+        VALUES (?, ?)
+        """,
+        (user_id, memory_text)
+    )
+
+    connection.commit()
+
+    rows = connection.execute(
+        """
+        SELECT id, memory, created_at
+        FROM memories
+        WHERE user_id = ?
+        ORDER BY id ASC
+        """,
+        (user_id,)
+    ).fetchall()
+
+    connection.close()
+
+    memory = [
+        {
+            "id": row["id"],
+            "memory": row["memory"],
+            "created_at": row["created_at"]
+        }
+        for row in rows
+    ]
+
+    return jsonify({
+        "success": True,
+        "memory": memory
+    })
+
+
+# =====================================
+# RUN APP
+# =====================================
 
 if __name__ == "__main__":
 
@@ -1563,9 +1761,6 @@ if __name__ == "__main__":
 
 
     app.run(
-
         debug=True,
-
         port=5000
-
     )

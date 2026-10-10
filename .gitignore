@@ -16,3 +16,6 @@ memory.txt
 .env
 
 uploads/
+# Backup and local test files
+*_backup.*
+test_gemini.py

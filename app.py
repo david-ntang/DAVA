@@ -58,6 +58,8 @@ def get_db():
     return connection
 
 
+
+
 def create_database():
 
     connection = get_db()
@@ -77,41 +79,29 @@ def create_database():
     )
 
     # Make sure older databases have the required columns
-
     try:
-
         connection.execute(
             "ALTER TABLE users ADD COLUMN email_verified INTEGER DEFAULT 1"
         )
-
     except sqlite3.OperationalError:
-
         pass
 
     try:
-
         connection.execute(
             "ALTER TABLE users ADD COLUMN verification_code TEXT"
         )
-
     except sqlite3.OperationalError:
-
         pass
 
     try:
-
         connection.execute(
             "ALTER TABLE users ADD COLUMN verification_expires TEXT"
         )
-
     except sqlite3.OperationalError:
-
         pass
 
     # Existing users are treated as verified
-
     try:
-
         connection.execute(
             """
             UPDATE users
@@ -119,59 +109,128 @@ def create_database():
             WHERE email_verified IS NULL
             """
         )
-
     except sqlite3.OperationalError:
-
         pass
 
-    connection.commit()
+    # Create permanent memory storage for each user
+    connection.execute(
+        """
+        CREATE TABLE IF NOT EXISTS memories (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER NOT NULL,
+            memory TEXT NOT NULL,
+            created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY (user_id) REFERENCES users(id)
+                ON DELETE CASCADE
+        )
+        """
+    )
 
+    # Create permanent chat storage
+    connection.execute(
+        """
+        CREATE TABLE IF NOT EXISTS chats (
+            id TEXT PRIMARY KEY,
+            owner_key TEXT NOT NULL,
+            title TEXT NOT NULL DEFAULT 'New Chat',
+            created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+            updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+        )
+        """
+    )
+
+    # Create permanent message storage
+    connection.execute(
+        """
+        CREATE TABLE IF NOT EXISTS messages (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            chat_id TEXT NOT NULL,
+            role TEXT NOT NULL,
+            content TEXT NOT NULL,
+            created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY (chat_id) REFERENCES chats(id)
+                ON DELETE CASCADE
+        )
+        """
+    )
+
+    # Add indexes for faster chat loading
+    connection.execute(
+        """
+        CREATE INDEX IF NOT EXISTS idx_chats_owner
+        ON chats(owner_key, updated_at)
+        """
+    )
+
+    connection.execute(
+        """
+        CREATE INDEX IF NOT EXISTS idx_messages_chat
+        ON messages(chat_id, id)
+        """
+    )
+
+    connection.commit()
     connection.close()
 
 
 # Create database when application starts
-
 create_database()
 
 
 # =====================================
-# IN-MEMORY CHAT STORAGE
+# CHAT OWNER
 # =====================================
 
-chats_db = {}
-
-
 def get_chat_owner_key():
-
     if session.get("user_id"):
-
         return f"user_{session['user_id']}"
 
     if not session.get("guest_id"):
-
-        session["guest_id"] = str(
-            uuid.uuid4()
-        )
+        session["guest_id"] = str(uuid.uuid4())
 
     return f"guest_{session['guest_id']}"
 
 
-def get_current_chats():
-
-    owner_key = get_chat_owner_key()
-
-    if owner_key not in chats_db:
-
-        chats_db[owner_key] = []
-
-    return chats_db[owner_key]
-
-
 def is_logged_in():
+    return bool(session.get("user_id"))
 
-    return bool(
-        session.get("user_id")
-    )
+
+def get_chat_record(chat_id):
+    connection = get_db()
+
+    chat = connection.execute(
+        """
+        SELECT id, title
+        FROM chats
+        WHERE id = ? AND owner_key = ?
+        """,
+        (chat_id, get_chat_owner_key())
+    ).fetchone()
+
+    if not chat:
+        connection.close()
+        return None
+
+    rows = connection.execute(
+        """
+        SELECT role, content
+        FROM messages
+        WHERE chat_id = ?
+        ORDER BY id ASC
+        """,
+        (chat_id,)
+    ).fetchall()
+
+    connection.close()
+
+    return {
+        "id": chat["id"],
+        "title": chat["title"],
+        "messages": [
+            {"role": row["role"], "content": row["content"]}
+            for row in rows
+        ]
+    }
 
 
 # =====================================
@@ -677,7 +736,7 @@ ollama_client = Client(
 # OLLAMA FALLBACK
 # =====================================
 
-def ask_dava(messages):
+def ask_dava(messages, memory_context=""):
 
     # =================================
     # TRY GEMINI
@@ -732,6 +791,7 @@ def ask_dava(messages):
                 )
 
 
+            
             # =================================
             # TRY GEMINI MODELS
             # =================================
@@ -749,7 +809,17 @@ def ask_dava(messages):
                         model=gemini_model,
                         contents=gemini_contents,
                         config=types.GenerateContentConfig(
-                            system_instruction=DAVA_SYSTEM_PROMPT
+                            system_instruction=(
+                                DAVA_SYSTEM_PROMPT
+                                + (
+                                    "\n\nRelevant saved memories for this user:\n"
+                                    + memory_context
+                                    + "\nUse these memories when relevant. "
+                                    "Do not invent personal details."
+                                    if memory_context
+                                    else ""
+                                )
+                            )
                         )
                     )
 
@@ -776,7 +846,6 @@ def ask_dava(messages):
                         f"({gemini_model}):",
                         repr(error)
                     )
-
 
                     # =============================
                     # QUOTA ERROR
@@ -889,6 +958,14 @@ Beginner computer concepts
 Conversation:
 
 """
+
+        if memory_context:
+            ollama_prompt += (
+                "\nRelevant saved memories for this user:\n"
+                + memory_context
+                + "\nUse these memories when relevant. "
+                  "Do not invent personal details.\n\n"
+            )
 
         for message in messages:
 
@@ -1278,20 +1355,32 @@ def api_user():
     })
 
 
+
 # =====================================
 # GET CHATS
 # =====================================
 
-@app.route(
-    "/api/chats",
-    methods=["GET"]
-)
+@app.route("/api/chats", methods=["GET"])
 def get_chats():
+    connection = get_db()
 
-    chats = get_current_chats()
+    rows = connection.execute(
+        """
+        SELECT id, title
+        FROM chats
+        WHERE owner_key = ?
+        ORDER BY updated_at DESC, rowid DESC
+        """,
+        (get_chat_owner_key(),)
+    ).fetchall()
+
+    connection.close()
 
     return jsonify({
-        "chats": chats
+        "chats": [
+            {"id": row["id"], "title": row["title"]}
+            for row in rows
+        ]
     })
 
 
@@ -1299,32 +1388,44 @@ def get_chats():
 # CREATE NEW CHAT
 # =====================================
 
-@app.route(
-    "/api/chats/new",
-    methods=["POST"]
-)
+@app.route("/api/chats/new", methods=["POST"])
 def new_chat():
+    chat_id = str(uuid.uuid4())
 
-    chats = get_current_chats()
-
-
-    chat_id = str(
-        uuid.uuid4()
+    connection = get_db()
+    connection.execute(
+        """
+        INSERT INTO chats (id, owner_key, title)
+        VALUES (?, ?, ?)
+        """,
+        (chat_id, get_chat_owner_key(), "New Chat")
     )
+    connection.commit()
+    connection.close()
+
+    return jsonify({
+        "success": True,
+        "chat": {
+            "id": chat_id,
+            "title": "New Chat",
+            "messages": []
+        }
+    })
 
 
-    chat = {
-        "id": chat_id,
-        "title": "New Chat",
-        "messages": []
-    }
+# =====================================
+# GET SINGLE CHAT
+# =====================================
 
+@app.route("/api/chats/<chat_id>", methods=["GET"])
+def get_chat(chat_id):
+    chat = get_chat_record(chat_id)
 
-    chats.insert(
-        0,
-        chat
-    )
-
+    if chat is None:
+        return jsonify({
+            "success": False,
+            "error": "Chat not found."
+        }), 404
 
     return jsonify({
         "success": True,
@@ -1333,184 +1434,167 @@ def new_chat():
 
 
 # =====================================
-# GET SINGLE CHAT
-# =====================================
-
-@app.route(
-    "/api/chats/<chat_id>",
-    methods=["GET"]
-)
-def get_chat(chat_id):
-
-    chats = get_current_chats()
-
-
-    for chat in chats:
-
-        if chat["id"] == chat_id:
-
-            return jsonify({
-                "success": True,
-                "chat": chat
-            })
-
-
-    return jsonify({
-        "success": False,
-        "error": "Chat not found."
-    }), 404
-
-
-# =====================================
 # DELETE CHAT
 # =====================================
 
-@app.route(
-    "/api/chats/<chat_id>",
-    methods=["DELETE"]
-)
+@app.route("/api/chats/<chat_id>", methods=["DELETE"])
 def delete_chat(chat_id):
+    connection = get_db()
 
-    chats = get_current_chats()
+    cursor = connection.execute(
+        """
+        DELETE FROM chats
+        WHERE id = ? AND owner_key = ?
+        """,
+        (chat_id, get_chat_owner_key())
+    )
 
+    connection.commit()
+    deleted = cursor.rowcount > 0
+    connection.close()
 
-    for index, chat in enumerate(chats):
+    if not deleted:
+        return jsonify({
+            "success": False,
+            "error": "Chat not found."
+        }), 404
 
-        if chat["id"] == chat_id:
+    return jsonify({"success": True})
 
-            chats.pop(index)
-
-            return jsonify({
-                "success": True
-            })
-
-
-    return jsonify({
-        "success": False,
-        "error": "Chat not found."
-    }), 404
 
 
 # =====================================
 # CHAT WITH DAVA
 # =====================================
 
-@app.route(
-    "/api/chat",
-    methods=["POST"]
-)
+@app.route("/api/chat", methods=["POST"])
 def api_chat():
+    data = request.get_json(silent=True) or {}
 
-    data = request.get_json(
-        silent=True
-    ) or {}
-
-
-    message = data.get(
-        "message",
-        ""
-    ).strip()
-
-
-    chat_id = data.get(
-        "chat_id"
-    )
-
+    message = data.get("message", "").strip()
+    chat_id = data.get("chat_id")
 
     if not message:
-
         return jsonify({
             "success": False,
             "error": "Please enter a message."
         }), 400
 
+    owner_key = get_chat_owner_key()
+    connection = get_db()
 
-    chats = get_current_chats()
+    try:
+        selected_chat = None
 
+        # Find the selected chat.
+        if chat_id:
+            selected_chat = connection.execute("""
+                SELECT id, title
+                FROM chats
+                WHERE id = ? AND owner_key = ?
+            """, (chat_id, owner_key)).fetchone()
 
-    # Find existing chat
+        # Create a chat if none was selected.
+        if selected_chat is None:
+            chat_id = str(uuid.uuid4())
+            title = message[:40] or "New Chat"
 
-    selected_chat = None
+            connection.execute("""
+                INSERT INTO chats (id, owner_key, title)
+                VALUES (?, ?, ?)
+            """, (chat_id, owner_key, title))
+        else:
+            chat_id = selected_chat["id"]
 
+        # Save the user's message.
+        connection.execute("""
+            INSERT INTO messages (chat_id, role, content)
+            VALUES (?, ?, ?)
+        """, (chat_id, "user", message))
 
-    if chat_id:
+        connection.execute("""
+            UPDATE chats
+            SET updated_at = CURRENT_TIMESTAMP
+            WHERE id = ? AND owner_key = ?
+        """, (chat_id, owner_key))
 
-        for chat in chats:
+        connection.commit()
 
-            if chat["id"] == chat_id:
+        # Get the latest conversation history.
+        rows = connection.execute("""
+            SELECT role, content
+            FROM messages
+            WHERE chat_id = ?
+            ORDER BY id DESC
+            LIMIT 20
+        """, (chat_id,)).fetchall()
 
-                selected_chat = chat
+        messages_for_ai = [
+            {"role": row["role"], "content": row["content"]}
+            for row in reversed(rows)
+        ]
 
-                break
+        # Get saved memories.
+        memory_context = ""
 
+        if is_logged_in():
+            memory_rows = connection.execute("""
+                SELECT memory
+                FROM memories
+                WHERE user_id = ?
+                ORDER BY id DESC
+                LIMIT 50
+            """, (session["user_id"],)).fetchall()
 
-    # Create a new chat if necessary
+            memory_context = "\n".join(
+                f"- {row['memory']}"
+                for row in reversed(memory_rows)
+                if row["memory"]
+            )
 
-    if selected_chat is None:
+    finally:
+        connection.close()
 
-        chat_id = str(
-            uuid.uuid4()
-        )
-
-
-        selected_chat = {
-            "id": chat_id,
-            "title": (
-                message[:40]
-                if len(message) > 40
-                else message
-            ),
-            "messages": []
-        }
-
-
-        chats.insert(
-            0,
-            selected_chat
-        )
-
-
-    # Add user message
-
-    selected_chat["messages"].append({
-        "role": "user",
-        "content": message
-    })
-
-
-    # Keep recent conversation context
-
-    messages_for_ai = (
-        selected_chat["messages"][-20:]
-    )
-
-
-    # Get AI response
-
+    # Generate DAVA's response.
     response = ask_dava(
-        messages_for_ai
+        messages_for_ai,
+        memory_context=memory_context
     )
 
+    # Save DAVA's reply.
+    connection = get_db()
 
-    # Add assistant response
+    try:
+        connection.execute("""
+            INSERT INTO messages (chat_id, role, content)
+            VALUES (?, ?, ?)
+        """, (chat_id, "assistant", response))
 
-    selected_chat["messages"].append({
-        "role": "assistant",
-        "content": response
-    })
+        connection.execute("""
+            UPDATE chats
+            SET updated_at = CURRENT_TIMESTAMP
+            WHERE id = ? AND owner_key = ?
+        """, (chat_id, owner_key))
 
+        connection.commit()
+
+        chat = get_chat_record(chat_id)
+
+    finally:
+        connection.close()
 
     return jsonify({
         "success": True,
-        "chat_id": selected_chat["id"],
+        "chat_id": chat_id,
         "response": response,
-        "chat": selected_chat
+        "chat": chat
     })
 
 
 # =====================================
 # MEMORY API
 # =====================================
+
 
 @app.route(
     "/api/memory",
@@ -1519,17 +1603,34 @@ def api_chat():
 def get_memory():
 
     if not is_logged_in():
-
         return jsonify({
             "memory": []
         })
 
+    user_id = session["user_id"]
 
-    memory = session.get(
-        "dava_memory",
-        []
-    )
+    connection = get_db()
 
+    rows = connection.execute(
+        """
+        SELECT id, memory, created_at
+        FROM memories
+        WHERE user_id = ?
+        ORDER BY id ASC
+        """,
+        (user_id,)
+    ).fetchall()
+
+    connection.close()
+
+    memory = [
+        {
+            "id": row["id"],
+            "memory": row["memory"],
+            "created_at": row["created_at"]
+        }
+        for row in rows
+    ]
 
     return jsonify({
         "memory": memory
@@ -1543,50 +1644,68 @@ def get_memory():
 def save_memory():
 
     if not is_logged_in():
-
         return jsonify({
             "success": False,
             "error": "You must be logged in."
         }), 401
 
-
     data = request.get_json(
         silent=True
     ) or {}
 
-
     memory_text = data.get(
         "memory",
         ""
-    ).strip()
+    )
 
+    if not isinstance(memory_text, str):
+        return jsonify({
+            "success": False,
+            "error": "Memory must be text."
+        }), 400
+
+    memory_text = memory_text.strip()
 
     if not memory_text:
-
         return jsonify({
             "success": False,
             "error": "Memory cannot be empty."
         }), 400
 
+    user_id = session["user_id"]
 
-    memory = session.get(
-        "dava_memory",
-        []
+    connection = get_db()
+
+    connection.execute(
+        """
+        INSERT INTO memories (user_id, content)
+        VALUES (?, ?)
+        """,
+        (user_id, memory_text)
     )
 
+    connection.commit()
 
-    memory.append(
-        memory_text
-    )
+    rows = connection.execute(
+        """
+        SELECT id, memory, created_at
+        FROM memories
+        WHERE user_id = ?
+        ORDER BY id ASC
+        """,
+        (user_id,)
+    ).fetchall()
 
+    connection.close()
 
-    # Keep only latest 50 memories
-
-    memory = memory[-50:]
-
-
-    session["dava_memory"] = memory
-
+    memory = [
+        {
+            "id": row["id"],
+            "memory": row["content"],
+            "created_at": row["created_at"]
+        }
+        for row in rows
+    ]
 
     return jsonify({
         "success": True,
