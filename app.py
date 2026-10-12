@@ -822,7 +822,7 @@ def ask_dava(messages, memory_context=""):
                             )
                         )
                     )
-
+ 
                     if response and response.text:
 
                         print(
