@@ -902,9 +902,11 @@ async function openChat(chatId) {
         const data =
             await response.json();
 
+            const chat = data.chat || data;
+
 
         currentChatId =
-            data.id || chatId;
+    chat.id || chatId;
 
 
         localStorage.setItem(
@@ -921,9 +923,8 @@ async function openChat(chatId) {
         // DISPLAY MESSAGES
         // =====================================
 
-        if (data.messages) {
-
-            data.messages.forEach(
+        if (chat.messages) {
+    chat.messages.forEach(
                 function (message) {
 
                     if (
@@ -1155,8 +1156,8 @@ async function loadMemory() {
         memoryList.innerHTML = "";
 
         if (
-            !data.memories ||
-            data.memories.length === 0
+            !data.memory ||
+            data.memory.length === 0
         ) {
 
             memoryList.innerHTML = `
@@ -1169,7 +1170,7 @@ async function loadMemory() {
         }
 
 
-        data.memories.forEach(
+        data.memory.forEach(
             function (memory) {
 
                 const memoryItem =
@@ -1181,7 +1182,7 @@ async function loadMemory() {
                 memoryItem.innerHTML = `
 
                     <div class="memory-text">
-                        ${escapeHtml(memory.content)}
+                        ${escapeHtml(memory.memory)}
                     </div>
 
                     <button
@@ -1356,8 +1357,8 @@ if (saveMemoryButton) {
                             },
 
                             body: JSON.stringify({
-                                content: content
-                            })
+    memory: content
+})
                         }
                     );
 

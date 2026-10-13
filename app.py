@@ -1678,7 +1678,7 @@ def save_memory():
 
     connection.execute(
         """
-        INSERT INTO memories (user_id, content)
+        INSERT INTO memories (user_id, memory)
         VALUES (?, ?)
         """,
         (user_id, memory_text)
@@ -1701,7 +1701,7 @@ def save_memory():
     memory = [
         {
             "id": row["id"],
-            "memory": row["content"],
+            "memory": row["memory"],
             "created_at": row["created_at"]
         }
         for row in rows
